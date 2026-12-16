@@ -17,13 +17,13 @@ from ledger.tables import doc_meta, statement_type
 
 FACT_OFFSET = 1000  # fact_ids f1–f999 belong to the table pass on the same page
 PAGE_CHARS = 8000  # ~2.4k tokens: page + prompt + output fit one 4,096-token llama-server slot
-MAX_FACTS = 6  # output tokens are the bottleneck over 10k pages: few, short facts
+MAX_FACTS = 4  # decode-bound (~90 output tokens a fact at ~216 tok/s over 8 slots): few, short facts
 MIN_CHARS = 200
 # Exhibit indexes, signature pages and officer certifications carry no analyst facts.
 BOILERPLATE = re.compile(r"^\s*(SIGNATURES|EXHIBIT INDEX|INDEX TO EXHIBITS|Exhibit\s+(No\.|Number|\d+(\.\d+)?)\s*$|CERTIFICATION|.*\bPursuant to 18 U\.S\.C\. Section 1350)", re.I | re.M)
 
 SYSTEM = (
-    "You build a fact ledger from one page of a company filing. Extract at most 6 facts that matter to an analyst: "
+    "You build a fact ledger from one page of a company filing. Extract at most 4 facts that matter to an analyst: "
     "figures with their period, dates and deadlines, obligations, guidance, and especially exceptions and conditions "
     "(unless, except, notwithstanding, subject to). For each fact give: kind, metric (what it is about, a short noun "
     "phrase), value exactly as written, period (e.g. FY2022, 2023-06-30) or null, qualifier and qualifier_text when "
@@ -39,8 +39,8 @@ SCHEMA = {"type": "object", "required": ["facts"], "properties": {"facts": {"typ
         "value": {"type": "string", "maxLength": 60},
         "period": {"type": ["string", "null"]},
         "qualifier": {"enum": ["none", "unless", "except", "notwithstanding", "subject_to", "other"]},
-        "qualifier_text": {"type": ["string", "null"]},
-        "quote": {"type": "string", "maxLength": 160},
+        "qualifier_text": {"type": ["string", "null"], "maxLength": 100},
+        "quote": {"type": "string", "maxLength": 100},
     }}}}}
 
 Chat = Callable[[list[dict]], str]

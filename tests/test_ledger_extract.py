@@ -77,5 +77,6 @@ def test_boilerplate_pages_are_skipped():
 
 def test_output_is_compact():
     facts = extract.SCHEMA["properties"]["facts"]
-    assert facts["maxItems"] == 6
-    assert facts["items"]["properties"]["quote"]["maxLength"] == 160
+    assert facts["maxItems"] == 4
+    assert facts["items"]["properties"]["quote"]["maxLength"] == 100
+    assert facts["items"]["properties"]["qualifier_text"]["maxLength"] == 100
