@@ -7,6 +7,7 @@ version.workspace = true
 anyhow.workspace = true
 fastembed = "7.8"
 memmap2 = "0.9"
+ort = "=2.0.0-rc.15"
 rayon = "1"
 regex = "1"
 serde.workspace = true

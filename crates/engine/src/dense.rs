@@ -7,6 +7,18 @@ use std::sync::Mutex;
 use usearch::{Index, IndexOptions, MetricKind, ScalarKind};
 
 const DIMS: usize = 1024;
+
+/// The process-wide ONNX Runtime environment; ort allows only one, shared by fastembed and the verifier.
+pub fn ort_env() -> Result<ort::environment::Environment> {
+    static ENV: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
+    let mut g = ENV.lock().map_err(|_| anyhow!("ort env poisoned"))?;
+    if let Some(e) = g.as_ref() {
+        return Ok(e.clone());
+    }
+    let e = ort::init().build().map_err(|e| anyhow!("ONNX Runtime: {e}"))?;
+    *g = Some(e.clone());
+    Ok(e)
+}
 const BATCH: usize = 16;
 const MAX_CHARS: usize = 8_000;
 
@@ -14,7 +26,9 @@ pub struct Embedder(Mutex<TextEmbedding>);
 
 impl Embedder {
     pub fn new(cache_dir: &Path) -> Result<Embedder> {
-        let opts = TextInitOptions::new(EmbeddingModel::BGEM3).with_cache_dir(cache_dir.to_path_buf());
+        let opts = TextInitOptions::new(EmbeddingModel::BGEM3)
+            .with_cache_dir(cache_dir.to_path_buf())
+            .with_environment(ort_env()?);
         Ok(Embedder(Mutex::new(TextEmbedding::try_new(opts)?)))
     }
 

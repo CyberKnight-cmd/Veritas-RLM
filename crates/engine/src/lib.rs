@@ -5,7 +5,7 @@ pub mod lexical;
 mod rrf;
 mod store;
 mod types;
-pub use dense::{Dense, Embedder};
+pub use dense::{ort_env, Dense, Embedder};
 pub use engine::{BuildStats, Engine};
 pub use facts::FactsIndex;
 pub use lexical::Lexical;
