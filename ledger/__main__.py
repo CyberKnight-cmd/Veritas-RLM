@@ -63,10 +63,11 @@ def main() -> int:
     m.add_argument("--workers", type=int, default=4)
     m.add_argument("--llm", default="http://127.0.0.1:8080")
     m.add_argument("--veritas", default="target/release/veritas")
+    m.add_argument("--index", default="data/index", help="the workspace index the bullets are checked against")
     a = ap.parse_args()
     if a.cmd == "summarise":
         t0 = time.perf_counter()
-        s = summary.run(a.facts, a.contradictions, a.pages, a.out, summary.llama_json(a.llm), a.workers, a.veritas)
+        s = summary.run(a.facts, a.contradictions, a.pages, a.out, summary.llama_json(a.llm), a.workers, a.veritas, str(a.index))
         bullets = s["corpus"]["bullets"] + [b for d in s["documents"] for b in d["bullets"]]
         ok = sum(b["verdict"] == "verified" for b in bullets)
         print(f"{len(bullets)} bullets ({ok} verified) over {len(s['documents'])} filings in {time.perf_counter() - t0:.0f}s", file=sys.stderr)

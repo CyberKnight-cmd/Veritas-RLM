@@ -49,6 +49,27 @@ def test_statement_pages_are_skipped():
     assert extract.wants(PAGE)
 
 
+def test_run_reports_progress_per_page(tmp_path, capsys):
+    pages = tmp_path / "pages.jsonl"
+    pages.write_text(json.dumps(PAGE) + "\n")
+    extract.run(pages, tmp_path / "out.jsonl", tmp_path / "failed.txt", lambda _m: reply(GOOD), workers=1)
+    assert "[1/1] acme-ar-2023:p7: 1 facts" in capsys.readouterr().err.splitlines()
+
+
+def test_pages_without_facts_are_not_asked_again(tmp_path):
+    pages = tmp_path / "pages.jsonl"
+    pages.write_text(json.dumps(PAGE) + "\n")
+    out, failed, asked = tmp_path / "out.jsonl", tmp_path / "failed.txt", []
+
+    def chat(msgs):
+        asked.append(1)
+        return reply()
+
+    extract.run(pages, out, failed, chat, workers=1)
+    extract.run(pages, out, failed, chat, workers=1)
+    assert len(asked) == 1, "a page read once is remembered even when it held no facts"
+
+
 def test_run_resumes_and_records_failures(tmp_path):
     pages = tmp_path / "pages.jsonl"
     p2 = dict(PAGE, page_id="acme-ar-2023:p8", page_no=8)

@@ -288,7 +288,7 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
                     tokio::task::spawn_blocking(move || v.verify(&engine, &mut claims).map(|_| claims))
                         .await
                         .ok()
-                        .and_then(Result::ok)
+                        .and_then(|r| r.map_err(|e| eprintln!("verifier: {e:#}")).ok())
                         .map(|cs| idx.into_iter().zip(cs).map(|(i, c)| (i, c.verdict.unwrap_or(Verdict::Unverified), c.score.unwrap_or(0.0))).collect())
                         .unwrap_or_else(|| batch.iter().map(|(i, _)| (*i, Verdict::Unverified, 0.0)).collect())
                 }

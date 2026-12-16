@@ -16,11 +16,23 @@ const BATCH: usize = 8;
 
 pub struct Verifier {
     session: Mutex<Session>,
+    /// Kept to rebuild the session on CPU when the GPU runs out of memory mid-run.
+    model: std::path::PathBuf,
+    on_cpu: std::sync::atomic::AtomicBool,
     tok: Tokenizer,
     /// Same tokenizer without truncation/padding, for counting and chunking whole pages.
     raw: Tokenizer,
     inputs: Vec<String>,
     tau: f32,
+}
+
+fn logits(s: &mut Session, feed: Vec<(String, Tensor<i64>)>) -> Result<Vec<f32>> {
+    let res = s.run(feed)?;
+    // fp32 or fp16 export (the fp16 one fits beside llama-server in 6 GB).
+    Ok(match res["logits"].try_extract_tensor::<f32>() {
+        Ok((_, l)) => l.to_vec(),
+        Err(_) => res["logits"].try_extract_tensor::<half::f16>()?.1.iter().map(|x| x.to_f32()).collect(),
+    })
 }
 
 impl Verifier {
@@ -37,11 +49,11 @@ impl Verifier {
                 .error_on_failure()])
             .map_err(|e| anyhow!("ort: {e}"))
             .and_then(|mut b| b.commit_from_file(&model).map_err(|e| anyhow!("ort: {e}")));
-        let session = match gpu {
-            Ok(s) => s,
+        let (session, on_cpu) = match gpu {
+            Ok(s) => (s, false),
             Err(e) => {
                 eprintln!("verifier: CUDA unavailable ({e}); using CPU");
-                Session::builder(&env)?.commit_from_file(&model)?
+                (Session::builder(&env)?.commit_from_file(&model)?, true)
             }
         };
         let inputs = session.inputs().iter().map(|o| o.name().to_string()).collect();
@@ -51,7 +63,7 @@ impl Verifier {
         tok.with_truncation(Some(TruncationParams { max_length: MAX_LEN, strategy: TruncationStrategy::OnlyFirst, ..Default::default() }))
             .map_err(|e| anyhow!(e))?;
         tok.with_padding(Some(PaddingParams::default()));
-        Ok(Verifier { session: Mutex::new(session), tok, raw, inputs, tau })
+        Ok(Verifier { session: Mutex::new(session), model, on_cpu: on_cpu.into(), tok, raw, inputs, tau })
     }
 
     pub fn token_len(&self, text: &str) -> usize {
@@ -80,22 +92,29 @@ impl Verifier {
             let col = |f: &dyn Fn(&tokenizers::Encoding) -> &[u32]| -> Vec<i64> {
                 encs.iter().flat_map(|e| f(e).iter().map(|&x| x as i64)).collect()
             };
-            let mut feed = Vec::new();
-            for name in &self.inputs {
-                let data = match name.as_str() {
-                    "input_ids" => col(&|e| e.get_ids()),
-                    "attention_mask" => col(&|e| e.get_attention_mask()),
-                    "token_type_ids" => col(&|e| e.get_type_ids()),
-                    other => return Err(anyhow!("unexpected model input {other}")),
-                };
-                feed.push((name.clone(), Tensor::from_array(([b, l], data))?));
-            }
+            let feed = || -> Result<Vec<(String, Tensor<i64>)>> {
+                let mut feed = Vec::new();
+                for name in &self.inputs {
+                    let data = match name.as_str() {
+                        "input_ids" => col(&|e| e.get_ids()),
+                        "attention_mask" => col(&|e| e.get_attention_mask()),
+                        "token_type_ids" => col(&|e| e.get_type_ids()),
+                        other => return Err(anyhow!("unexpected model input {other}")),
+                    };
+                    feed.push((name.clone(), Tensor::from_array(([b, l], data))?));
+                }
+                Ok(feed)
+            };
             let mut s = self.session.lock().map_err(|_| anyhow!("verifier poisoned"))?;
-            let res = s.run(feed)?;
-            // fp32 or fp16 export (the fp16 one fits beside llama-server in 6 GB).
-            let logits: Vec<f32> = match res["logits"].try_extract_tensor::<f32>() {
-                Ok((_, l)) => l.to_vec(),
-                Err(_) => res["logits"].try_extract_tensor::<half::f16>()?.1.iter().map(|x| x.to_f32()).collect(),
+            let logits = match logits(&mut s, feed()?) {
+                Ok(l) => l,
+                // The GPU session can start fine and still run out of memory once llama-server grows: move to CPU for good.
+                Err(e) if !self.on_cpu.swap(true, std::sync::atomic::Ordering::SeqCst) => {
+                    eprintln!("verifier: GPU run failed ({e}); continuing on CPU");
+                    *s = Session::builder(&engine::ort_env()?)?.commit_from_file(&self.model)?;
+                    logits(&mut s, feed()?)?
+                }
+                Err(e) => return Err(e),
             };
             out.extend(logits.chunks(2).map(|z| 1.0 / (1.0 + (z[0] - z[1]).exp()))); // softmax(z)[1]
         }

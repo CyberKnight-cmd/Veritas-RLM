@@ -111,7 +111,7 @@ def assemble(corpus: dict, docs: list[dict], page_count: int, fact_count: int) -
             "page_count": page_count, "fact_count": fact_count, "corpus": corpus, "documents": docs}
 
 
-def verify_bullets(s: dict, veritas_bin: str = "target/release/veritas") -> dict:
+def verify_bullets(s: dict, veritas_bin: str = "target/release/veritas", index: str = "data/index") -> dict:
     """Runs `veritas verify` over every bullet; without the binary every bullet is `unverified`."""
     every = s["corpus"]["bullets"] + [b for d in s["documents"] for b in d["bullets"]]
     for b in every:
@@ -123,7 +123,7 @@ def verify_bullets(s: dict, veritas_bin: str = "target/release/veritas") -> dict
         with tempfile.TemporaryDirectory() as d:
             src, dst = Path(d) / "claims.jsonl", Path(d) / "verdicts.jsonl"
             src.write_text("".join(json.dumps({"text": b["text"], "page_ids": b["page_ids"]}) + "\n" for b in bullets))
-            subprocess.run([veritas_bin, "verify", "--in", str(src), "--out", str(dst)], check=True, capture_output=True)
+            subprocess.run([veritas_bin, "--index", index, "verify", "--in", str(src), "--out", str(dst)], check=True, capture_output=True)
             for b, v in zip(bullets, map(json.loads, dst.open())):
                 b["verdict"], b["score"] = v.get("verdict", "unverified"), v.get("score", 0.0)
     except (OSError, subprocess.CalledProcessError) as e:
@@ -142,7 +142,7 @@ def llama_json(url: str = "http://127.0.0.1:8080") -> Chat:
 
 
 def run(facts_path: Path, contradictions_path: Path | None, pages_path: Path, out: Path, chat: Chat, workers: int = 4,
-        veritas_bin: str = "target/release/veritas") -> dict:
+        veritas_bin: str = "target/release/veritas", index: str = "data/index") -> dict:
     by_doc: dict[str, list[dict]] = {}
     for f in map(json.loads, facts_path.open(encoding="utf-8")):
         by_doc.setdefault(f["doc_id"], []).append(f)
@@ -162,7 +162,7 @@ def run(facts_path: Path, contradictions_path: Path | None, pages_path: Path, ou
     with ThreadPoolExecutor(workers) as ex:
         docs = list(ex.map(one, sorted(by_doc)))
     s = assemble(summarise_corpus(chat, docs, contra), docs, page_count, sum(map(len, by_doc.values())))
-    s = verify_bullets(s, veritas_bin)
+    s = verify_bullets(s, veritas_bin, index)
     validate_obj(s, "summary")
     out.write_text(json.dumps(s, ensure_ascii=False, indent=1))
     return s

@@ -112,14 +112,18 @@ def llama_chat(url: str = "http://127.0.0.1:8080") -> Chat:
 
 
 def run(pages: Path, out: Path, failed: Path, chat: Chat, workers: int = 4) -> None:
-    # shortcut: "done" = pages with at least one fact, so zero-fact pages are re-asked on resume; add a processed-pages log if resumes get costly.
+    # Pages read so far: those with facts, plus every page logged as read (zero-fact pages included).
+    seen = out.with_name(out.name + ".seen")
     done = {json.loads(l)["page_id"] for l in out.open(encoding="utf-8")} if out.exists() else set()
+    done |= set(seen.read_text().split()) if seen.exists() else set()
     todo = [p for p in map(json.loads, pages.open(encoding="utf-8")) if wants(p)]
     retry = set(failed.read_text().split()) if failed.exists() else set()
     todo = [p for p in todo if p["page_id"] not in done or p["page_id"] in retry]
     t0, n_facts, bad = time.perf_counter(), 0, []
-    with out.open("a", encoding="utf-8") as dst, ThreadPoolExecutor(workers) as ex:
-        for page, facts in zip(todo, ex.map(lambda p: page_facts(p, chat), todo)):
+    with out.open("a", encoding="utf-8") as dst, seen.open("a") as log, ThreadPoolExecutor(workers) as ex:
+        for k, (page, facts) in enumerate(zip(todo, ex.map(lambda p: page_facts(p, chat), todo)), 1):
+            # Progress for `veritas add`, which parses this exact shape.
+            print(f"[{k}/{len(todo)}] {page['page_id']}: {len(facts or [])} facts", file=sys.stderr, flush=True)
             if facts is None:
                 bad.append(page["page_id"])
                 continue
@@ -127,6 +131,8 @@ def run(pages: Path, out: Path, failed: Path, chat: Chat, workers: int = 4) -> N
                 dst.write(json.dumps(f, ensure_ascii=False) + "\n")
             n_facts += len(facts)
             dst.flush()
+            log.write(page["page_id"] + "\n")
+            log.flush()
     failed.write_text("".join(f"{p}\n" for p in bad))
     print(f"{n_facts} facts from {len(todo) - len(bad)}/{len(todo)} pages ({len(bad)} failed) in {time.perf_counter() - t0:.0f}s",
           file=sys.stderr)

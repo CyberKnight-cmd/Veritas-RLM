@@ -79,12 +79,15 @@ Member A = engine and query runtime. Member B = ingestion, fact ledger, demo.
 The demo runs fully offline on one laptop: RTX 4050 Laptop (6 GB VRAM), Ryzen 7 7435HS (8C/16T), 23 GB RAM.
 LLM: `Qwen3.5-4B-Q4_K_M.gguf` (unsloth), served by llama.cpp `llama-server` (CUDA build).
 
-```bash
-~/llama.cpp/build/bin/llama-server -m ~/models/Qwen3.5-4B-Q4_K_M.gguf \
-  -ngl 99 -c 32768 -np 2 -ub 256 --jinja --reasoning-budget 0 --port 8080
+veritas starts it when nothing answers at `llm_url`; tell it where things are in `veritas.toml` (not committed):
+
+```toml
+llama_server = "/home/you/llama.cpp/build/bin/llama-server"
+model = "/home/you/models/Qwen3.5-4B-Q4_K_M.gguf"
+llm_slots = 2      # 32k context split into 16k slots
 ```
 
-Each slot gets `c / np` tokens of context; an answer prompt (8 page excerpts plus ledger rows) needs about 5k, so keep it at 16k per slot.
+It runs `llama-server -ngl 99 -c 32768 -np 2 -ub 256 --jinja --reasoning-budget 0` and logs to `data/llama.log`. Each slot gets `c / np` tokens of context; an answer prompt needs about 5k. Keep two slots on a 6 GB card: more leaves no room for the verifier on the GPU, and it falls back to the CPU at about 20 s per answer.
 
 ## Demo
 
@@ -112,9 +115,16 @@ target/release/veritas open ~/Downloads/annual-reports/    # a folder, one file,
 target/release/veritas add  report.pdf --workspace data/workspaces/annual-reports   # add more later, no app
 ```
 
-Or press `a` inside the app and drag a PDF or folder onto the terminal window (or paste or type a path; Tab completes). Digital and scanned PDFs both work: each page is routed on its own, and pages without a text layer are read with OCR. The files are copied into the workspace (`data/workspaces/<name>/corpus/`), so the originals can move. Then table facts, contradictions and the search index are rebuilt and the app reloads on the new set without restarting. Conversion is cached by file hash, so re-adding a file is free; the index rebuild takes about 50 s per 1,000 pages on the CPU.
+Or press `a` inside the app and drag a PDF or folder onto the terminal window (or paste or type a path; Tab completes). Digital and scanned PDFs both work: each page is routed on its own, and pages without a text layer are read with OCR. The files are copied into the workspace (`data/workspaces/<name>/corpus/`), so the originals can move.
 
-Each workspace is its own document set (`corpus/`, `pages.jsonl`, `facts.jsonl`, `index/`, `summary.json`); `--workspace DIR` points any command at one. The default workspace is `data/`.
+Everything after that is automatic, in two halves:
+
+1. **Ready for questions:** pages read (OCR where needed), table facts, contradictions, search index; the app reloads on the new set without restarting. About 50 s per 1,000 digital pages, plus OCR time for scans.
+2. **In the background:** narrative facts from prose and scanned pages (one model slot, so questions keep the other), contradictions again, the ledger index (reusing the embedded pages, so seconds), then the summary with every point checked. The app reloads again when it is done; the header shows the step.
+
+Conversion is cached by file hash and narrative extraction remembers every page it has read, so re-adding or resuming only does new work.
+
+Each workspace is its own document set (`corpus/`, `pages.jsonl`, `facts.jsonl`, `index/`, `summary.json`, and optional example questions in `questions.txt`, shown under ↑ in the Ask box); `--workspace DIR` points any command at one. The default workspace is `data/`.
 
 ## Headline latency targets
 

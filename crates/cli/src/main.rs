@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use cli::config::Config;
 use runtime::answer::Claim;
@@ -97,7 +97,7 @@ fn verifier(cfg: &Config) -> Option<Arc<Verifier>> {
     }
 }
 
-fn add(ws: &std::path::Path, paths: &[String]) -> Result<()> {
+fn add(ws: &std::path::Path, paths: &[String], llm: Option<(&str, usize)>) -> Result<()> {
     let sources: Vec<PathBuf> = paths.iter().map(|p| cli::add::expand(p)).collect();
     println!("workspace {}", ws.display());
     let r = cli::add::run(ws, &sources, |n| {
@@ -107,18 +107,70 @@ fn add(ws: &std::path::Path, paths: &[String]) -> Result<()> {
     for s in &r.skipped {
         println!("  could not read {s}");
     }
-    println!("ready: {} pages ({} scanned) from {} files, {} facts, in {:.0}s", r.pages, r.scanned, r.files, r.facts, r.secs);
+    println!("ready for questions: {} pages ({} scanned) from {} files, {} facts, in {:.0}s", r.pages, r.scanned, r.files, r.facts, r.secs);
+    let Some((llm, slots)) = llm else { return Ok(()) };
+    match cli::add::enrich(ws, llm, slots, |n| {
+        let label = cli::add::STAGES.iter().find(|(s, _)| *s == n.stage).map_or("", |(_, l)| l);
+        println!("  {label:<30} {}", n.text);
+    }) {
+        Ok(e) => println!("ledger and summary ready: {} narrative facts, {} in all, in {:.0}s", e.narrative, e.facts, e.secs),
+        // The searchable half is done; a missing model server only costs the enrichment.
+        Err(e) => println!("skipped narrative facts and summary: {e:#}"),
+    }
     Ok(())
 }
 
-async fn tui(cfg: &Config) -> Result<()> {
+async fn tui(cfg: &Config, enrich: bool) -> Result<()> {
     let workspace = cli::add::workspace_of(&cfg.index_dir);
-    let opts = cli::tui::Opts { deadline_ms: cfg.deadline_ms, corpus: cfg.corpus_dir.clone(), eval: cfg.eval_dir.clone(), questions: "demo/questions.txt".into(), summary: cfg.summary_path.clone(), log: "data/tui.log".into(), workspace };
+    let opts = cli::tui::Opts { deadline_ms: cfg.deadline_ms, corpus: cfg.corpus_dir.clone(), eval: cfg.eval_dir.clone(), questions: if workspace == std::path::Path::new("data") { "demo/questions.txt".into() } else { workspace.join("questions.txt") }, summary: cfg.summary_path.clone(), log: "data/tui.log".into(), workspace, llm_url: cfg.llm_url.clone(), llm_slots: cfg.llm_slots, enrich };
     let ctx = Arc::new(context(cfg).await?);
     tokio::task::spawn_blocking(move || cli::tui::run(ctx, opts)).await?
 }
 
+/// True when an HTTP server at `url` answers `/health` with 200 (llama-server says 503 while loading).
+fn llm_healthy(url: &str) -> bool {
+    use std::io::{Read, Write};
+    let host = url.trim_start_matches("http://").trim_end_matches('/');
+    let Some(addr) = std::net::ToSocketAddrs::to_socket_addrs(host).ok().and_then(|mut a| a.next()) else { return false };
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(1)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut head = [0u8; 16];
+    s.write_all(format!("GET /health HTTP/1.0\r\nHost: {host}\r\n\r\n").as_bytes()).is_ok()
+        && s.read(&mut head).is_ok_and(|n| String::from_utf8_lossy(&head[..n]).contains(" 200"))
+}
+
+/// Starts llama-server when nothing answers at `llm_url` and `veritas.toml` says where it and the model are.
+fn ensure_llm(cfg: &Config) -> Result<()> {
+    if llm_healthy(&cfg.llm_url) {
+        return Ok(());
+    }
+    let (Some(bin), Some(model)) = (&cfg.llama_server, &cfg.model) else {
+        eprintln!("warning: no model server at {}; set llama_server and model in veritas.toml and veritas starts it for you", cfg.llm_url);
+        return Ok(());
+    };
+    let port = cfg.llm_url.rsplit(':').next().unwrap_or("8080").trim_end_matches('/');
+    let log = std::fs::File::create("data/llama.log")?;
+    // 32k context split over the slots: 16k each at 2 slots fits the largest answer and summary prompts (~4.7k).
+    std::process::Command::new(bin)
+        .args(["-m", &model.display().to_string(), "-ngl", "99", "-c", "32768", "-np", &cfg.llm_slots.to_string(), "-ub", "256", "--jinja", "--reasoning-budget", "0", "--port", port])
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()
+        .with_context(|| format!("starting {}", bin.display()))?;
+    eprint!("starting the model server");
+    for _ in 0..180 {
+        if llm_healthy(&cfg.llm_url) {
+            eprintln!(" ready");
+            return Ok(());
+        }
+        eprint!(".");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    anyhow::bail!("the model server did not come up in 3 minutes; see data/llama.log")
+}
+
 async fn context(cfg: &Config) -> Result<Ctx> {
+    ensure_llm(cfg)?;
     let engine = Arc::new(engine::Engine::open(&cfg.index_dir)?);
     let llm = LlmClient::new(&cfg.llm_url);
     let decode_tok_s = llm.measure_decode_tok_s().await.unwrap_or_else(|e| {
@@ -187,16 +239,20 @@ async fn main() -> Result<()> {
             }
             println!("verified {} claims -> {}", claims.len(), out.display());
         }
-        Cmd::Tui => tui(&cfg).await?,
-        Cmd::Add { paths } => add(&cli::add::workspace_of(&cfg.index_dir), &paths)?,
+        Cmd::Tui => tui(&cfg, false).await?,
+        Cmd::Add { paths } => {
+            ensure_llm(&cfg)?;
+            add(&cli::add::workspace_of(&cfg.index_dir), &paths, Some((&cfg.llm_url, cfg.llm_slots)))?
+        }
         Cmd::Open { paths, name } => {
             if cli.workspace.is_none() {
                 let first = cli::add::expand(&paths[0]);
                 let name = name.unwrap_or_else(|| first.file_stem().map_or("docs".into(), |n| n.to_string_lossy().into_owned()));
                 cfg.at_workspace(&PathBuf::from("data/workspaces").join(name));
             }
-            add(&cli::add::workspace_of(&cfg.index_dir), &paths)?;
-            tui(&cfg).await?;
+            // The searchable half runs here; the app finishes the ledger and summary in the background.
+            add(&cli::add::workspace_of(&cfg.index_dir), &paths, None)?;
+            tui(&cfg, true).await?;
         }
         Cmd::Serve { port } => {
             let deadline = cfg.deadline_ms;

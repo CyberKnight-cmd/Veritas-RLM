@@ -21,6 +21,12 @@ pub struct Config {
     pub planner_turns: usize,
     /// > 0: synthesis reads this many page excerpts directly (no extraction calls).
     pub direct_pages: usize,
+    /// When set (with `model`), veritas starts llama-server itself if nothing answers at `llm_url`.
+    pub llama_server: Option<PathBuf>,
+    pub model: Option<PathBuf>,
+    /// Parallel slots for a llama-server veritas starts; background work leaves two free (one when only two).
+    /// More than two leaves the 6 GB card no room for the verifier, which then falls back to the slow CPU.
+    pub llm_slots: usize,
 }
 
 impl Default for Config {
@@ -38,6 +44,9 @@ impl Default for Config {
             summary_path: "data/summary.json".into(),
             planner_turns: 2,
             direct_pages: 0,
+            llama_server: None,
+            model: None,
+            llm_slots: 2,
         }
     }
 }

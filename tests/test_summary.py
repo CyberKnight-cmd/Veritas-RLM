@@ -58,7 +58,7 @@ def test_contradiction_becomes_bullet():
 
 def test_verifier_skips_conflict_bullets(tmp_path):
     fake = tmp_path / "veritas"  # answers "verified" for every claim it is sent
-    fake.write_text("#!/bin/sh\nsed 's/.*/{\"verdict\": \"verified\", \"score\": 0.9}/' \"$3\" > \"$5\"\n")
+    fake.write_text("#!/bin/sh\nsed 's/.*/{\"verdict\": \"verified\", \"score\": 0.9}/' \"$5\" > \"$7\"\n")
     fake.chmod(0o755)
     s = {"corpus": {"title": "c", "bullets": [
         {"text": "A and B disagree.", "fact_ids": ["a:p1:f1", "b:p1:f1"], "page_ids": ["a:p1", "b:p1"], "conflict": True},
@@ -71,6 +71,16 @@ def test_missing_verifier_marks_unverified(tmp_path):
     s = {"corpus": {"title": "c", "bullets": [{"text": "t", "fact_ids": ["a:p1:f1"], "page_ids": ["a:p1"]}]}, "documents": []}
     out = summary.verify_bullets(s, veritas_bin=str(tmp_path / "missing-veritas"))
     assert out["corpus"]["bullets"][0]["verdict"] == "unverified"
+
+
+def test_verifier_reads_the_given_index(tmp_path):
+    fake = tmp_path / "veritas"  # records its arguments, answers "verified"
+    fake.write_text("#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args\"\n"
+                    "for a; do out=$a; done\nprintf '{\"verdict\": \"verified\", \"score\": 0.9}\\n' > \"$out\"\n")
+    fake.chmod(0o755)
+    s = {"corpus": {"title": "c", "bullets": [{"text": "t", "fact_ids": ["a:p1:f1"], "page_ids": ["a:p1"]}]}, "documents": []}
+    summary.verify_bullets(s, veritas_bin=str(fake), index="data/workspaces/x/index")
+    assert (tmp_path / "args").read_text().split()[:3] == ["--index", "data/workspaces/x/index", "verify"]
 
 
 def test_output_validates():

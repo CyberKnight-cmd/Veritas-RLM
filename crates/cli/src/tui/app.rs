@@ -16,6 +16,7 @@ pub enum Msg {
     Rt(Event),
     Add(add::Note),
     Added(Result<(add::Report, Box<engine::Engine>), String>),
+    Enriched(Result<(add::Enriched, Box<engine::Engine>), String>),
 }
 
 /// A background `add` into this workspace.
@@ -216,6 +217,8 @@ pub struct App {
     pub job: Option<AddJob>,
     pub workspace: PathBuf,
     summary_path: PathBuf,
+    llm_url: String,
+    llm_slots: usize,
 }
 
 pub struct Opts {
@@ -228,6 +231,10 @@ pub struct Opts {
     pub log: PathBuf,
     /// Where `a` adds documents (holds corpus/ and index/).
     pub workspace: PathBuf,
+    pub llm_url: String,
+    pub llm_slots: usize,
+    /// Start the background half of adding (narrative facts, summary) as soon as the app is up.
+    pub enrich: bool,
 }
 
 fn load_passes(eval: &std::path::Path) -> Vec<serde_json::Value> {
@@ -259,6 +266,16 @@ fn load_docs(ctx: &Ctx) -> Vec<Doc> {
     docs
 }
 
+fn enrich_into(ws: &std::path::Path, llm: &str, slots: usize, tx: &mpsc::Sender<Msg>) {
+    let note_tx = tx.clone();
+    let r = add::enrich(ws, llm, slots, |n| {
+        let _ = note_tx.send(Msg::Add(n));
+    })
+    .and_then(|e| Ok((e, Box::new(engine::Engine::open(&ws.join("index"))?))))
+    .map_err(|e| format!("{e:#}"));
+    let _ = tx.send(Msg::Enriched(r));
+}
+
 fn load_summary(p: &std::path::Path) -> Option<Summary> {
     std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
@@ -267,8 +284,9 @@ impl App {
     pub fn new(ctx: Arc<Ctx>, rt: tokio::runtime::Handle, tx: mpsc::Sender<Msg>, opts: Opts) -> App {
         let pairs = ctx.engine.all_conflicts().unwrap_or_default();
         let conflicted = pairs.iter().flat_map(|(a, b)| [a.fact_id.clone(), b.fact_id.clone()]).collect();
+        let enrich = opts.enrich;
         let history = std::fs::read_to_string(&opts.questions).map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect()).unwrap_or_default();
-        App {
+        let mut app = App {
             stats: ctx.engine.stats(),
             docs: load_docs(&ctx),
             passes: load_passes(&opts.eval),
@@ -308,7 +326,13 @@ impl App {
             job: None,
             workspace: opts.workspace,
             summary_path: opts.summary,
+            llm_url: opts.llm_url,
+            llm_slots: opts.llm_slots,
+        };
+        if enrich {
+            app.start_enrich();
         }
+        app
     }
 
     pub fn flash(&mut self, s: impl Into<String>) {
@@ -330,13 +354,18 @@ impl App {
                 return;
             }
             Msg::Added(Ok((r, engine))) => {
-                self.job = None;
                 self.reload(engine);
                 let skipped = if r.skipped.is_empty() { String::new() } else { format!(" · {} unreadable", r.skipped.len()) };
-                self.flash(format!("added {} PDF(s): {} pages ({} scanned) in {:.0}s{skipped}", r.copied.added.len(), r.pages, r.scanned, r.secs));
+                self.flash(format!("ready for questions: {} pages ({} scanned) in {:.0}s{skipped} · ledger and summary continue in the background", r.pages, r.scanned, r.secs));
                 return;
             }
-            Msg::Added(Err(e)) => {
+            Msg::Enriched(Ok((e, engine))) => {
+                self.job = None;
+                self.reload(engine);
+                self.flash(format!("ledger and summary ready: {} narrative facts, {} in all · {}", e.narrative, e.facts, e.summary));
+                return;
+            }
+            Msg::Added(Err(e)) | Msg::Enriched(Err(e)) => {
                 if let Some(j) = &mut self.job {
                     j.error = Some(e);
                 }
@@ -376,7 +405,7 @@ impl App {
         };
         self.prompt = None;
         self.job = Some(AddJob { started: Instant::now(), stage: add::Stage::Copy, frac: None, line: "starting".into(), error: None });
-        let (ws, tx) = (self.workspace.clone(), self.tx.clone());
+        let (ws, tx, llm, slots) = (self.workspace.clone(), self.tx.clone(), self.llm_url.clone(), self.llm_slots);
         std::thread::spawn(move || {
             let note_tx = tx.clone();
             let r = add::run(&ws, &sources, |n| {
@@ -384,8 +413,19 @@ impl App {
             })
             .and_then(|r| Ok((r, Box::new(engine::Engine::open(&ws.join("index"))?))))
             .map_err(|e| format!("{e:#}"));
+            let ok = r.is_ok();
             let _ = tx.send(Msg::Added(r));
+            if ok {
+                enrich_into(&ws, &llm, slots, &tx);
+            }
         });
+    }
+
+    /// The background half alone: narrative facts, contradictions, index, summary.
+    fn start_enrich(&mut self) {
+        self.job = Some(AddJob { started: Instant::now(), stage: add::Stage::Narrative, frac: None, line: "starting".into(), error: None });
+        let (ws, tx, llm, slots) = (self.workspace.clone(), self.tx.clone(), self.llm_url.clone(), self.llm_slots);
+        std::thread::spawn(move || enrich_into(&ws, &llm, slots, &tx));
     }
 
     /// Bracketed paste, which is also what a file dragged onto the terminal arrives as.

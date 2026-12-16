@@ -151,10 +151,18 @@ pub enum Stage {
     Read,
     Facts,
     Index,
+    Narrative,
+    Summary,
 }
 
-pub const STAGES: [(Stage, &str); 4] =
-    [(Stage::Copy, "Copy PDFs"), (Stage::Read, "Read pages (OCR for scans)"), (Stage::Facts, "Table facts + contradictions"), (Stage::Index, "Build search index")];
+pub const STAGES: [(Stage, &str); 6] = [
+    (Stage::Copy, "Copy PDFs"),
+    (Stage::Read, "Read pages (OCR for scans)"),
+    (Stage::Facts, "Table facts + contradictions"),
+    (Stage::Index, "Build search index"),
+    (Stage::Narrative, "Narrative facts (background)"),
+    (Stage::Summary, "Summary (background)"),
+];
 
 #[derive(Debug, Clone)]
 pub struct Note {
@@ -211,35 +219,108 @@ pub fn run(ws: &Path, sources: &[PathBuf], mut note: impl FnMut(Note)) -> Result
         }
     })?;
     note(say(Stage::Facts, "extracting table facts".into(), Some(0.0)));
-    let tables = ws.join("facts.tables.jsonl");
-    python(&["-m", "ledger", "tables", "--pages", &s(&pages), "--out", &s(&tables)], |_| {})?;
-    // Narrative facts, when a background extraction has produced some, ride along.
+    python(&["-m", "ledger", "tables", "--pages", &s(&pages), "--out", &s(&ws.join("facts.tables.jsonl"))], |_| {})?;
+    report.facts = ledger_and_index(ws, Stage::Facts, &mut note)?;
+    note(say(Stage::Index, "ready for questions".into(), Some(1.0)));
+    report.secs = t.elapsed().as_secs_f32();
+    Ok(report)
+}
+
+/// Merges table and narrative facts, finds contradictions and rebuilds the index beside the old one;
+/// returns the fact count.
+fn ledger_and_index(ws: &Path, stage: Stage, note: &mut impl FnMut(Note)) -> Result<usize> {
     let facts = ws.join("facts.jsonl");
-    let mut merged = std::fs::read(&tables)?;
+    let mut merged = std::fs::read(ws.join("facts.tables.jsonl"))?;
     if let Ok(llm) = std::fs::read(ws.join("facts.llm.jsonl")) {
         merged.extend(llm);
     }
-    report.facts = merged.iter().filter(|&&b| b == b'\n').count();
+    let n = merged.iter().filter(|&&b| b == b'\n').count();
     std::fs::write(&facts, merged)?;
-    note(say(Stage::Facts, format!("{} facts; checking for contradictions", report.facts), Some(0.6)));
+    note(Note { stage, text: format!("{n} facts; checking for contradictions"), frac: None });
     python(&["-m", "ledger", "contradictions", "--facts", &s(&facts), "--out", &s(&ws.join("contradictions.jsonl"))], |_| {})?;
-    note(say(Stage::Facts, format!("{} facts", report.facts), Some(1.0)));
-    note(say(Stage::Index, format!("embedding {} pages", report.pages), None));
+    let index_stage = if stage == Stage::Facts { Stage::Index } else { stage };
+    note(Note { stage: index_stage, text: format!("{n} facts; building the search index"), frac: None });
     let (index, fresh, old) = (ws.join("index"), ws.join("index.new"), ws.join("index.old"));
     for d in [&fresh, &old] {
         if d.exists() {
             std::fs::remove_dir_all(d)?;
         }
     }
-    engine::Engine::build(&pages, Some(&facts), &fresh)?;
+    if stage == Stage::Facts || !index.exists() {
+        engine::Engine::build(&ws.join("pages.jsonl"), Some(&facts), &fresh)?;
+    } else {
+        // Pages are unchanged after enrichment: reuse the embedded index and rebuild only the ledger part.
+        link_tree(&index, &fresh, "facts")?;
+        engine::Engine::build_facts(&facts, &fresh)?;
+    }
     // An open engine keeps reading the old files through its handles, so swap by rename, never in place.
     if index.exists() {
         std::fs::rename(&index, &old)?;
     }
     std::fs::rename(&fresh, &index)?;
-    note(say(Stage::Index, "ready".into(), Some(1.0)));
-    report.secs = t.elapsed().as_secs_f32();
-    Ok(report)
+    Ok(n)
+}
+
+/// Mirrors `src` into `dst` with hard links (instant, no extra disk), leaving out the `skip` subfolder.
+fn link_tree(src: &Path, dst: &Path, skip: &str) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)?.flatten() {
+        let (from, to) = (e.path(), dst.join(e.file_name()));
+        if e.file_type()?.is_dir() {
+            if e.file_name() != skip {
+                link_tree(&from, &to, "")?;
+            }
+        } else {
+            std::fs::hard_link(&from, &to).with_context(|| format!("linking {}", from.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+pub struct Enriched {
+    pub narrative: usize,
+    pub facts: usize,
+    /// The summary's last status line, e.g. "12 bullets (10 verified) over 3 filings in 40s".
+    pub summary: String,
+    pub secs: f32,
+}
+
+/// The slow, model-backed half of adding documents, meant to run after `run` while questions are
+/// already answerable: narrative facts from prose and scanned pages, contradictions and index again,
+/// then the verified summary. Leaves two model slots free for questions. Resumes where it stopped.
+pub fn enrich(ws: &Path, llm_url: &str, slots: usize, mut note: impl FnMut(Note)) -> Result<Enriched> {
+    let t = std::time::Instant::now();
+    let host = llm_url.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
+    let up = host.parse::<std::net::SocketAddr>().ok().or_else(|| std::net::ToSocketAddrs::to_socket_addrs(host).ok()?.next());
+    if !up.is_some_and(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(2)).is_ok()) {
+        bail!("model server not reachable at {llm_url}; questions work, but narrative facts and the summary need it (start llama-server, then add again)");
+    }
+    let mut out = Enriched::default();
+    let pages = ws.join("pages.jsonl");
+    let workers = slots.saturating_sub(2).max(1).to_string();
+    note(Note { stage: Stage::Narrative, text: "reading prose and scanned pages".into(), frac: Some(0.0) });
+    python(&["-m", "ledger", "extract", "--pages", &s(&pages), "--out", &s(&ws.join("facts.llm.jsonl")), "--failed", &s(&ws.join("facts.llm.failed")), "--workers", &workers, "--llm", llm_url], |line| {
+        if let Some((k, n, msg)) = ingest_progress(line) {
+            out.narrative += msg.rsplit_once(": ").and_then(|(_, r)| r.trim_end_matches(" facts").parse::<usize>().ok()).unwrap_or(0);
+            note(Note { stage: Stage::Narrative, text: format!("{} new facts · {msg}", out.narrative), frac: Some(k as f32 / n as f32) });
+        }
+    })?;
+    out.facts = ledger_and_index(ws, Stage::Narrative, &mut note)?;
+    note(Note { stage: Stage::Summary, text: "summarising each document, then checking every point against its pages".into(), frac: None });
+    let veritas = std::env::current_exe()?;
+    python(
+        &["-m", "ledger", "summarise", "--facts", &s(&ws.join("facts.jsonl")), "--contradictions", &s(&ws.join("contradictions.jsonl")), "--pages", &s(&pages),
+          "--index", &s(&ws.join("index")), "--out", &s(&ws.join("summary.json")), "--workers", &workers, "--llm", llm_url, "--veritas", &s(&veritas)],
+        |line| {
+            if line.contains(" bullets (") {
+                out.summary = line.to_string();
+            }
+        },
+    )?;
+    note(Note { stage: Stage::Summary, text: out.summary.clone(), frac: Some(1.0) });
+    out.secs = t.elapsed().as_secs_f32();
+    Ok(out)
 }
 
 fn s(p: &Path) -> String {
@@ -341,6 +422,23 @@ mod tests {
         let p = t.path().join("a b.pdf");
         std::fs::write(&p, b"%PDF").unwrap();
         assert_eq!(sources(&format!("'{}'", p.display())), Ok(vec![p]));
+    }
+
+    #[test]
+    fn an_index_copy_shares_files_but_leaves_out_the_facts() {
+        use std::os::unix::fs::MetadataExt;
+        let t = tempfile::tempdir().unwrap();
+        let (src, dst) = (t.path().join("index"), t.path().join("index.new"));
+        std::fs::create_dir_all(src.join("tantivy")).unwrap();
+        std::fs::create_dir_all(src.join("facts")).unwrap();
+        std::fs::write(src.join("vectors.usearch"), b"v").unwrap();
+        std::fs::write(src.join("tantivy/seg"), b"s").unwrap();
+        std::fs::write(src.join("facts/f"), b"f").unwrap();
+        link_tree(&src, &dst, "facts").unwrap();
+        let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
+        assert_eq!(ino(&src.join("vectors.usearch")), ino(&dst.join("vectors.usearch")), "hard link, not a copy");
+        assert!(dst.join("tantivy/seg").exists());
+        assert!(!dst.join("facts").exists(), "facts are rebuilt, never written through a shared link");
     }
 
     #[test]

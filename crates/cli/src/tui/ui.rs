@@ -151,13 +151,18 @@ fn header(f: &mut Frame, area: Rect, app: &App) {
         let step = cli_add::STAGES.iter().position(|(s, _)| *s == j.stage).unwrap_or(0) + 1;
         *stats.spans.last_mut().expect("stats") = Span::raw(format!("{} adding {step}/{} ", spinner(app), cli_add::STAGES.len())).fg(YELLOW);
     }
-    let [left, right] = Layout::horizontal([Constraint::Min(0), Constraint::Length(stats.width() as u16)]).areas(area);
     let mut spans = vec![Span::raw(" ◆ VERITAS ").bold().fg(Color::Black).bg(ACCENT), Span::raw(" ")];
     for (i, (t, name)) in TABS.iter().enumerate() {
         let on = *t == app.tab;
         let label = format!(" {} {name} ", i + 1);
         spans.push(if on { Span::raw(label).bold().fg(ACCENT).bg(SEL_BG) } else { Span::raw(label).fg(MUTED) });
     }
+    // Narrow terminal: drop stats from the left ("N docs", then pages…) rather than overprint the tabs.
+    let tabs_w = Line::from(spans.clone()).width();
+    while stats.width() + tabs_w > area.width as usize && stats.spans.len() > 2 {
+        stats.spans.drain(..2);
+    }
+    let [left, right] = Layout::horizontal([Constraint::Min(0), Constraint::Length(stats.width() as u16)]).areas(area);
     f.render_widget(Line::from(spans), left);
     f.render_widget(stats, right);
 }
@@ -366,7 +371,7 @@ fn summary(f: &mut Frame, area: Rect, app: &mut App) {
             Line::raw("It is built offline from the fact ledger, one pass per filing, every point checked against its pages:").fg(MUTED),
             Line::raw({
                 let w = app.workspace.display();
-                format!("uv run python -m ledger summarise --facts {w}/facts.jsonl --contradictions {w}/contradictions.jsonl --pages {w}/pages.jsonl --out {w}/summary.json")
+                format!("uv run python -m ledger summarise --facts {w}/facts.jsonl --contradictions {w}/contradictions.jsonl --pages {w}/pages.jsonl --index {w}/index --out {w}/summary.json")
             })
             .fg(ACCENT),
         ];
