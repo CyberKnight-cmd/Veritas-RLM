@@ -7,10 +7,25 @@ dependencies = [
     "docling>=2.159.0",
     "jsonschema>=4.26.0",
     "pypdfium2>=5.15.2",
+    # Direct only so the Windows CUDA source below applies; docling already pulls both.
+    "torch",
+    "torchvision",
 ]
 
 [tool.uv]
 package = false
+
+# PyPI's Windows torch wheels are CPU-only. On Windows, take torch from the
+# PyTorch CUDA 13.0 index (needs NVIDIA driver >= 580). Linux keeps PyPI's
+# default wheels, which already include CUDA.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32'" }]
+torchvision = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
