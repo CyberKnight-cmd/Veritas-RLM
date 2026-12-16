@@ -1,5 +1,6 @@
 """uv run python -m ledger tables --pages data/pages.jsonl --out data/facts.tables.jsonl
-uv run python -m ledger contradictions --facts data/facts.tables.jsonl --out data/contradictions.jsonl"""
+uv run python -m ledger contradictions --facts data/facts.tables.jsonl --out data/contradictions.jsonl
+uv run python -m ledger extract --pages data/pages.demo.jsonl --out data/facts.llm.jsonl [--workers 4]"""
 import argparse
 import json
 import sys
@@ -7,6 +8,7 @@ import time
 from pathlib import Path
 
 from contracts.validate import validate_obj
+from ledger import extract
 from ledger.contradictions import find_contradictions
 from ledger.tables import doc_meta, statement_facts
 
@@ -46,11 +48,19 @@ def main() -> int:
     c = sub.add_parser("contradictions")
     c.add_argument("--facts", type=Path, required=True)
     c.add_argument("--out", type=Path, required=True)
+    e = sub.add_parser("extract")
+    e.add_argument("--pages", type=Path, required=True)
+    e.add_argument("--out", type=Path, required=True)
+    e.add_argument("--failed", type=Path, help="default: <out>.failed")
+    e.add_argument("--workers", type=int, default=4)
+    e.add_argument("--llm", default="http://127.0.0.1:8080")
     a = ap.parse_args()
     if a.cmd == "tables":
         tables(a.pages, a.out)
-    else:
+    elif a.cmd == "contradictions":
         contradictions(a.facts, a.out)
+    else:
+        extract.run(a.pages, a.out, a.failed or a.out.with_suffix(".failed"), extract.llama_chat(a.llm), a.workers)
     return 0
 
 
