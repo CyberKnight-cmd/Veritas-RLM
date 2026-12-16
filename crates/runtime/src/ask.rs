@@ -3,7 +3,7 @@ use crate::answer::{Answer, Claim, Status, Timings, Verdict};
 use crate::deadline::{within, Budget, BudgetCfg};
 use crate::events::Event;
 use crate::llm::{ChatRequest, LlmClient, Message, ToolCall};
-use crate::subtask::{contradiction_task, default_plan, run_contradiction, sub_llm_batch, SubTask, MAX_TASKS};
+use crate::subtask::{contradiction_task, default_plan, run_contradiction, sub_llm_batch, Extracted, SubTask, MAX_TASKS};
 use crate::synth::synthesize;
 use crate::tools::{dispatch, tool_schemas};
 use crate::verify::Verifier;
@@ -19,6 +19,16 @@ const ROOT_MAX_TOKENS: u32 = 150;
 const SUB_BUDGET: Duration = Duration::from_secs(7);
 const VERIFY_BATCH: usize = 8;
 const VERIFY_WAIT: Duration = Duration::from_millis(200);
+const LEDGER_FACTS: usize = 12;
+
+/// One ledger row as a fact line for the planner and synthesis.
+fn ledger_line(f: &engine::Fact) -> String {
+    let num = match (f.value_num, f.unit.as_deref()) {
+        (Some(v), Some(u)) => format!(" (= {v} {u})"),
+        _ => String::new(),
+    };
+    format!("{} | {} | {} | {}{num}", f.entity, f.metric, f.period.as_deref().unwrap_or("-"), f.value)
+}
 
 #[derive(Debug, Clone)]
 pub struct RuntimeCfg {
@@ -90,8 +100,31 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
         trace,
     };
 
+    // 0. Ledger first: rows extracted offline from every page, filtered by the entities and years the question names.
+    let t0 = std::time::Instant::now();
+    let ledger = ctx.engine.ledger_search(question, LEDGER_FACTS).unwrap_or_default();
+    let entry = crate::answer::TraceEntry {
+        tool: "ledger".into(),
+        args: serde_json::json!({"question": question, "limit": LEDGER_FACTS}),
+        elapsed_ms: ms(t0.elapsed()),
+        result_count: ledger.len(),
+    };
+    t.engine += entry.elapsed_ms;
+    let mut ledger_pages: Vec<String> = ledger.iter().map(|f| f.page_id.clone()).collect();
+    ledger_pages.dedup();
+    emit(Event::Tool(entry.clone())).await;
+    emit(Event::Hits { page_ids: ledger_pages.clone() }).await;
+    trace.push(entry);
+    let ledger_facts: Vec<Extracted> = ledger.iter().map(|f| Extracted { text: ledger_line(f), page_id: f.page_id.clone() }).collect();
+
     // 1. Root planning: ≤ 2 tool-calling turns, stopped at t_stop_plan.
-    let mut msgs = vec![Message::system(prompts::SYSTEM_ROOT), Message::user(question)];
+    let user = if ledger.is_empty() {
+        question.to_string()
+    } else {
+        let rows: String = ledger.iter().map(|f| format!("[{}] {}\n", f.page_id, ledger_line(f))).collect();
+        format!("{question}\n\nLedger rows already found:\n{rows}")
+    };
+    let mut msgs = vec![Message::system(prompts::SYSTEM_ROOT), Message::user(user)];
     let mut plan = Plan::Fallback;
     for _ in 0..ROOT_TURNS {
         if Instant::now() >= b.t_stop_plan {
@@ -177,7 +210,17 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
             emit(Event::Hits { page_ids: found.iter().map(|h| h.page_id.clone()).collect() }).await;
             trace.push(entry);
             hits.extend(found.iter().cloned());
-            default_plan(&found, question)
+            // Ledger pages first: they hold the rows the question is about.
+            let ledger_hits = ledger_pages.iter().map(|id| Hit {
+                doc_id: engine::lexical::doc_of(id).to_string(),
+                page_id: id.clone(),
+                snippet: String::new(),
+                score: 0.0,
+                source: engine::HitSource::Lexical,
+            });
+            let mut seen = std::collections::HashSet::new();
+            let ranked: Vec<Hit> = ledger_hits.chain(found).filter(|h| seen.insert(h.page_id.clone())).collect();
+            default_plan(&ranked, question)
         }
     };
 
@@ -191,13 +234,14 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
     }
     let t0 = Instant::now();
     let store = ctx.engine.store();
-    let (facts, conflicts) = tokio::join!(sub_llm_batch(&ctx.llm, store, tasks, until), async {
+    let (sub_facts, conflicts) = tokio::join!(sub_llm_batch(&ctx.llm, store, tasks, until), async {
         match contra {
             Some(c) => run_contradiction(&ctx.llm, store, c, until).await,
             None => Vec::new(),
         }
     });
     t.sub_llm = ms(t0.elapsed());
+    let facts: Vec<Extracted> = ledger_facts.into_iter().chain(sub_facts).collect();
     if Instant::now() >= until && until == b.t_stop_plan {
         cut = true;
     }

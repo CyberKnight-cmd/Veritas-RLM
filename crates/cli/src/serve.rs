@@ -62,13 +62,20 @@ async fn health_handler(State(s): State<AppState>) -> Json<serde_json::Value> {
 struct SearchReq {
     q: String,
     k: Option<usize>,
+    /// dense (default) | bm25 | hybrid (RRF, no per-doc cap)
+    mode: Option<String>,
 }
 
-/// Dense-only page search, used by the chunk-and-summarise baseline.
+/// Page search for the baseline (dense) and retrieval ablations (bm25, hybrid).
 async fn search_handler(State(s): State<AppState>, Query(req): Query<SearchReq>) -> Response {
     let engine = s.ctx.engine.clone();
     let k = req.k.unwrap_or(5).clamp(1, 50);
-    match tokio::task::spawn_blocking(move || engine.dense_search(&req.q, k)).await {
+    let run = move || match req.mode.as_deref().unwrap_or("dense") {
+        "bm25" => engine.bm25_search(&req.q, k),
+        "hybrid" => engine.hybrid_search(&req.q, k, k).map(|h| h.into_iter().map(|h| (h.page_id, h.score)).collect()),
+        _ => engine.dense_search(&req.q, k),
+    };
+    match tokio::task::spawn_blocking(run).await {
         Ok(Ok(hits)) => Json(hits.into_iter().map(|(page_id, score)| json!({"page_id": page_id, "score": score})).collect::<Vec<_>>()).into_response(),
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

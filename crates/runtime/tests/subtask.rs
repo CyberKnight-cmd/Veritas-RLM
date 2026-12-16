@@ -76,3 +76,18 @@ async fn contradiction_output_keeps_shown_pages_only() {
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].page_b, "acme-ar-2024:p2");
 }
+
+#[tokio::test]
+async fn subtask_output_is_bounded_to_fit_max_tokens() {
+    let s = mock_llm(vec![content(r#"{"facts": []}"#)]).await;
+    let (_d, store) = fixture_store();
+    sub_llm_batch(&LlmClient::new(&s.uri()), &store, vec![task(&["acme-ar-2023:p3"])], Instant::now() + Duration::from_secs(5)).await;
+    let r = &bodies(&s).await[0];
+    let facts = &r["response_format"]["json_schema"]["schema"]["properties"]["facts"];
+    assert_eq!(facts["maxItems"], 3);
+    let item = &facts["items"];
+    assert_eq!(item["required"], json!(["text", "page_id"]), "no verbatim quote: MiniCheck checks claims against the page");
+    assert_eq!(item["properties"]["text"]["maxLength"], 150);
+    // 3 facts x (150 chars + page_id) must fit under max_tokens, or the JSON truncates and every fact is lost.
+    assert!(r["max_tokens"].as_u64().unwrap() >= 200, "{}", r["max_tokens"]);
+}

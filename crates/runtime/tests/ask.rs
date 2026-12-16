@@ -91,3 +91,16 @@ async fn root_prompt_prefix_is_stable() {
     assert_eq!(b[0]["messages"][0], b[1]["messages"][0]);
     assert_eq!(b[0]["tools"], b[1]["tools"]);
 }
+
+#[tokio::test]
+#[ignore = "needs BGE-M3"]
+async fn ledger_facts_reach_synthesis() {
+    let s = mock_script(vec![tool_call("answer", json!({}))], facts_reply(), synth_reply()).await;
+    let (a, _) = run(&ctx(&s.uri()), Duration::from_secs(20)).await;
+    let ledger = a.trace.iter().find(|t| t.tool == "ledger").expect("ledger lookup traced");
+    assert!(ledger.result_count >= 2, "both FY2023 revenue rows (original and restated): {}", ledger.result_count);
+    let synth = bodies(&s).await.into_iter().find(|b| b["stream"] == true).expect("synthesis request");
+    let user = synth["messages"][1]["content"].as_str().unwrap();
+    // The sub-LLM mock only knows ₹1,250 crore; the restated ₹1,205 crore can only come from the ledger.
+    assert!(user.contains("1,205"), "{user}");
+}

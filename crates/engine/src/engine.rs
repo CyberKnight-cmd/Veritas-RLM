@@ -38,16 +38,21 @@ impl Engine {
         let pages: Vec<Page> = load_jsonl(pages)?;
         PageStore::build(&pages, out)?;
         Lexical::build(&pages, &out.join("tantivy"))?;
-        Dense::build(&pages, &Embedder::new(&embed_cache(), true)?, out)?;
-        let n_facts = match facts {
-            Some(p) => {
-                let facts: Vec<Fact> = load_jsonl(p)?;
-                FactsIndex::build(&facts, &out.join("facts"))?;
-                facts.len()
-            }
-            None => 0,
-        };
+        // GPU when free (offline indexing); a busy GPU (llama-server up) fails allocation at session init, so use CPU.
+        let emb = Embedder::new(&embed_cache(), true).or_else(|e| {
+            eprintln!("index: GPU embedding unavailable ({e}); using CPU");
+            Embedder::new(&embed_cache(), false)
+        })?;
+        Dense::build(&pages, &emb, out)?;
+        let n_facts = facts.map(|p| Engine::build_facts(p, out)).transpose()?.unwrap_or(0);
         Ok(BuildStats { pages: pages.len(), facts: n_facts, secs: t.elapsed().as_secs_f32() })
+    }
+
+    /// (Re)builds only the ledger index inside an existing engine dir; pages and vectors are untouched.
+    pub fn build_facts(facts: &Path, out: &Path) -> Result<usize> {
+        let facts: Vec<Fact> = load_jsonl(facts)?;
+        FactsIndex::build(&facts, &out.join("facts"))?;
+        Ok(facts.len())
     }
 
     pub fn open(dir: &Path) -> Result<Engine> {
@@ -97,9 +102,19 @@ impl Engine {
         self.dense.search(&qvec[0], top_k)
     }
 
+    /// BM25-only page ranking (retrieval ablations).
+    pub fn bm25_search(&self, query: &str, top_k: usize) -> Result<Vec<(PageId, f32)>> {
+        self.lex.bm25(query, None, top_k)
+    }
+
     /// Unknown ids are skipped.
     pub fn read_pages(&self, ids: &[PageId]) -> Result<Vec<Page>> {
         Ok(ids.iter().filter_map(|id| self.store.get(id)).collect())
+    }
+
+    /// Ledger-first facts for a raw question (see `FactsIndex::search`); empty without a ledger.
+    pub fn ledger_search(&self, question: &str, limit: usize) -> Result<Vec<Fact>> {
+        self.facts.as_ref().map_or(Ok(Vec::new()), |f| f.search(question, limit))
     }
 
     pub fn facts_lookup(&self, entity: Option<&str>, metric: Option<&str>, doc_filter: Option<&[DocId]>, limit: usize) -> Result<Vec<Fact>> {

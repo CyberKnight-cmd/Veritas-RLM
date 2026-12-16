@@ -1,0 +1,47 @@
+use engine::FactsIndex;
+use engine::Fact;
+use serde_json::json;
+
+fn fact(n: u32, entity: &str, doc: &str, metric: &str, period: &str, value: &str) -> Fact {
+    serde_json::from_value(json!({"fact_id": format!("{doc}:p1:f{n}"), "page_id": format!("{doc}:p1"), "doc_id": doc, "kind": "number",
+        "entity": entity, "metric": metric, "value": value, "period": period, "quote": value})).unwrap()
+}
+
+fn index() -> (tempfile::TempDir, FactsIndex) {
+    let capex = "capital expenditure | Purchases of property, plant and equipment (PP&E)";
+    let facts = vec![
+        fact(1, "3M", "3m-2018-10k", capex, "FY2017", "(1,373)"),
+        fact(2, "3M", "3m-2018-10k", capex, "FY2018", "(1,577)"),
+        fact(3, "3M", "3m-2018-10k", "revenue | Net sales", "FY2018", "32,765"),
+        fact(4, "Amcor", "amcor-2020-10k", capex, "FY2018", "(400)"),
+        fact(5, "3M", "3m-2018-10k", capex, "FY2015", "(1,461)"),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    FactsIndex::build(&facts, d.path()).unwrap();
+    let ix = FactsIndex::open(d.path()).unwrap();
+    (d, ix)
+}
+
+#[test]
+fn ledger_search_scopes_entity_and_year() {
+    let (_d, ix) = index();
+    let got = ix.search("What is the FY2018 capital expenditure amount (in USD millions) for 3M?", 10).unwrap();
+    let ids: Vec<&str> = got.iter().map(|f| f.fact_id.as_str()).collect();
+    assert_eq!(ids.first(), Some(&"3m-2018-10k:p1:f2"), "{ids:?}");
+    assert!(ids.contains(&"3m-2018-10k:p1:f1"), "prior year kept for growth questions: {ids:?}");
+    assert!(!ids.iter().any(|i| i.starts_with("amcor")), "other companies excluded: {ids:?}");
+    assert!(!ids.contains(&"3m-2018-10k:p1:f5"), "unrelated years excluded: {ids:?}");
+}
+
+#[test]
+fn ledger_search_needs_a_known_entity() {
+    let (_d, ix) = index();
+    assert!(ix.search("What was capital expenditure in FY2018?", 10).unwrap().is_empty());
+}
+
+#[test]
+fn ledger_search_without_year_keeps_all_periods() {
+    let (_d, ix) = index();
+    let got = ix.search("How has 3M capital expenditure trended?", 10).unwrap();
+    assert_eq!(got.iter().filter(|f| f.metric.starts_with("capital")).count(), 3);
+}

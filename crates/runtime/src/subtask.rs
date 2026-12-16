@@ -11,7 +11,11 @@ use tokio::time::Instant;
 
 pub const MAX_TASKS: usize = 4;
 pub const MAX_PAGES: usize = 3;
-const MAX_TOKENS: u32 = 150;
+/// 3 facts x 150 chars ≈ 150 tokens of JSON; the cap leaves headroom so the JSON never truncates.
+const MAX_TOKENS: u32 = 220;
+const MAX_FACTS: usize = 3;
+const FACT_CHARS: usize = 150;
+const CONTRA_TOKENS: u32 = 300;
 
 #[derive(Debug, Clone)]
 pub struct SubTask {
@@ -23,13 +27,12 @@ pub struct SubTask {
 pub struct Extracted {
     pub text: String,
     pub page_id: PageId,
-    pub quote: String,
 }
 
-fn schema(name: &str, items: Value, key: &str) -> Value {
+fn schema(name: &str, items: Value, key: &str, max_items: usize) -> Value {
     json!({"type": "json_schema", "json_schema": {"name": name, "schema": {
         "type": "object", "required": [key],
-        "properties": {key: {"type": "array", "items": items}}}}})
+        "properties": {key: {"type": "array", "items": items, "maxItems": max_items}}}}})
 }
 
 async fn run_task(llm: &LlmClient, store: &PageStore, t: &SubTask, system: &str, format: Value, max_tokens: u32) -> Option<Value> {
@@ -48,9 +51,10 @@ pub async fn sub_llm_batch(llm: &LlmClient, store: &PageStore, mut tasks: Vec<Su
         t.page_ids.truncate(MAX_PAGES);
     }
     let runs = tasks.iter().map(|t| async move {
-        let item = json!({"type": "object", "required": ["text", "page_id", "quote"], "properties": {
-            "text": {"type": "string"}, "page_id": {"type": "string", "enum": t.page_ids}, "quote": {"type": "string"}}});
-        let v = within(until, run_task(llm, store, t, prompts::SUBTASK, schema("facts", item, "facts"), MAX_TOKENS)).await.flatten()?;
+        // No verbatim quote here: MiniCheck checks each final claim against its page, and quotes doubled the output.
+        let item = json!({"type": "object", "required": ["text", "page_id"], "properties": {
+            "text": {"type": "string", "maxLength": FACT_CHARS}, "page_id": {"type": "string", "enum": t.page_ids}}});
+        let v = within(until, run_task(llm, store, t, prompts::SUBTASK, schema("facts", item, "facts", MAX_FACTS), MAX_TOKENS)).await.flatten()?;
         let facts: Vec<Extracted> = serde_json::from_value(v["facts"].clone()).ok()?;
         Some(facts.into_iter().filter(|f| t.page_ids.contains(&f.page_id)).collect::<Vec<_>>())
     });
@@ -64,7 +68,7 @@ pub async fn run_contradiction(llm: &LlmClient, store: &PageStore, mut t: SubTas
         "claim_a": {"type": "string"}, "page_a": {"type": "string", "enum": t.page_ids},
         "claim_b": {"type": "string"}, "page_b": {"type": "string", "enum": t.page_ids},
         "conflict_type": {"enum": ["value_mismatch", "date_mismatch", "rule_conflict", "exception_conflict"]}}});
-    let Some(v) = within(until, run_task(llm, store, &t, prompts::CONTRADICTION, schema("conflicts", item, "conflicts"), MAX_TOKENS * 2)).await.flatten() else {
+    let Some(v) = within(until, run_task(llm, store, &t, prompts::CONTRADICTION, schema("conflicts", item, "conflicts", 2), CONTRA_TOKENS)).await.flatten() else {
         return Vec::new();
     };
     let all: Vec<Conflict> = serde_json::from_value(v["conflicts"].clone()).unwrap_or_default();

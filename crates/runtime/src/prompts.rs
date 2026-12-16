@@ -8,10 +8,10 @@ sub_llm_batch with at most 4 tasks of at most 3 page_ids each to extract the fac
 from more than one document when the question compares documents. Call answer when you have enough. \
 Use only page_ids returned by tools.";
 
-pub const SUBTASK: &str = "You extract facts from document pages. Use only the pages given. For every fact \
-relevant to the instruction, output its text, the page_id it came from, and a quote copied verbatim from that \
-page. Keep exact numbers, units, dates and qualifiers (unless, except, notwithstanding, subject to). If nothing \
-is relevant, return an empty list.";
+pub const SUBTASK: &str = "You extract facts from document pages. Use only the pages given. Output at most 3 \
+facts, the ones most relevant to the instruction, each as one short sentence with the page_id it came from. \
+Name the company, the period and the line item, and keep exact numbers, units, dates and qualifiers (unless, \
+except, notwithstanding, subject to). If nothing is relevant, return an empty list.";
 
 pub const CONTRADICTION: &str = "The pages below come from different documents. Find statements that disagree \
 about the same thing: different numbers or dates for the same metric and period, or conflicting rules or \

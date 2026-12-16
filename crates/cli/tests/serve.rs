@@ -111,3 +111,14 @@ async fn search_returns_dense_pages() {
     assert!(hits[0]["page_id"].as_str().unwrap().contains(":p"), "{v}");
     assert!(hits[0]["score"].as_f64().is_some());
 }
+
+#[tokio::test]
+#[ignore = "needs BGE-M3"]
+async fn search_modes_rank_the_revenue_page() {
+    let (url, _m) = serve().await;
+    for mode in ["dense", "bm25", "hybrid"] {
+        let v: serde_json::Value = reqwest::get(format!("{url}/search?q=Acme%20FY2023%20revenue%201%2C250%20crore&k=3&mode={mode}")).await.unwrap().json().await.unwrap();
+        let ids: Vec<&str> = v.as_array().unwrap().iter().map(|h| h["page_id"].as_str().unwrap()).collect();
+        assert!(ids.contains(&"acme-ar-2023:p3"), "{mode}: {ids:?}");
+    }
+}

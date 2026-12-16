@@ -24,7 +24,7 @@ pub async fn synthesize(
     mut on_claim: impl FnMut(Claim),
 ) -> Vec<Claim> {
     let allowed: HashSet<&str> = facts.iter().map(|f| f.page_id.as_str()).collect();
-    let listing: String = facts.iter().map(|f| format!("[{}] {} — \"{}\"\n", f.page_id, f.text, f.quote)).collect();
+    let listing: String = facts.iter().map(|f| format!("[{}] {}\n", f.page_id, f.text)).collect();
     let max_tokens = (budget.left(budget.t_cut).as_secs_f32() * decode_tok_s).min(MAX_TOKENS).max(1.0) as u32;
     let req = ChatRequest {
         messages: vec![Message::system(prompts::SYNTHESIS), Message::user(format!("Question: {question}\n\nFacts:\n{listing}"))],

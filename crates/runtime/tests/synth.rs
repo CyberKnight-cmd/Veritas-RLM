@@ -8,7 +8,7 @@ use support::*;
 use tokio::time::Instant;
 
 fn facts() -> Vec<Extracted> {
-    vec![Extracted { text: "FY2023 revenue ₹1,250 crore".into(), page_id: "acme-ar-2023:p3".into(), quote: "₹1,250 crore".into() }]
+    vec![Extracted { text: "FY2023 revenue ₹1,250 crore".into(), page_id: "acme-ar-2023:p3".into() }]
 }
 
 #[tokio::test]

@@ -28,12 +28,15 @@ struct Cli {
 enum Cmd {
     /// Build Tantivy + USearch + page store (+ facts) indexes.
     Index {
-        #[arg(long)]
-        pages: PathBuf,
+        #[arg(long, required_unless_present = "facts_only")]
+        pages: Option<PathBuf>,
         #[arg(long)]
         facts: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
+        /// Rebuild only the ledger index in an existing --out (no re-embedding).
+        #[arg(long, requires = "facts")]
+        facts_only: bool,
     },
     /// Answer one question.
     Ask {
@@ -100,10 +103,18 @@ async fn main() -> Result<()> {
     std::env::set_var("VERITAS_EMBED_CACHE", &cfg.embed_cache_dir);
 
     match cli.cmd {
-        Cmd::Index { pages, facts, out } => {
-            let s = engine::Engine::build(&pages, facts.as_deref(), &out)?;
-            println!("indexed {} pages, {} facts in {:.1}s -> {}", s.pages, s.facts, s.secs, out.display());
-        }
+        Cmd::Index { pages, facts, out, facts_only } => match (facts_only, pages, facts) {
+            (true, _, Some(f)) => {
+                let t = std::time::Instant::now();
+                let n = engine::Engine::build_facts(&f, &out)?;
+                println!("indexed {n} facts in {:.1}s -> {}", t.elapsed().as_secs_f32(), out.display());
+            }
+            (_, Some(p), facts) => {
+                let s = engine::Engine::build(&p, facts.as_deref(), &out)?;
+                println!("indexed {} pages, {} facts in {:.1}s -> {}", s.pages, s.facts, s.secs, out.display());
+            }
+            _ => anyhow::bail!("--pages is required unless --facts-only"),
+        },
         Cmd::Ask { question, deadline, json } => {
             let ctx = context(&cfg).await?;
             let d = deadline.as_deref().map(parse_duration).transpose()?.unwrap_or(Duration::from_millis(cfg.deadline_ms));
