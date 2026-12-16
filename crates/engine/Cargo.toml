@@ -6,8 +6,11 @@ version.workspace = true
 [dependencies]
 anyhow.workspace = true
 memmap2 = "0.9"
+rayon = "1"
+regex = "1"
 serde.workspace = true
 serde_json.workspace = true
+tantivy = "0.27"
 
 [dev-dependencies]
 tempfile.workspace = true
