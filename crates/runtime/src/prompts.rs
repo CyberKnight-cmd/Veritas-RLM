@@ -13,10 +13,6 @@ facts, the ones most relevant to the instruction, each as one short sentence wit
 Name the company, the period and the line item, and keep exact numbers, units, dates and qualifiers (unless, \
 except, notwithstanding, subject to). If nothing is relevant, return an empty list.";
 
-pub const CONTRADICTION: &str = "The pages below come from different documents. Find statements that disagree \
-about the same thing: different numbers or dates for the same metric and period, or conflicting rules or \
-exceptions. Report each disagreement with both claims and their page_ids. Report nothing if they agree.";
-
 pub const SYNTHESIS: &str = "Answer the question using only the facts given. Write one JSON object per line and \
 nothing else: {\"text\": \"<one atomic claim>\", \"page_ids\": [\"<page_id>\"]}. Cite only page_ids that appear \
 next to the facts you used. Keep exact numbers, units, dates and qualifiers. Mention any disagreement between \

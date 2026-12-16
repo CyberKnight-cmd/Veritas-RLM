@@ -21,6 +21,7 @@ ALIASES = [
     ("net income", r"^net (income|earnings)( attributable to [a-z0-9&.,' ]+)?$"),
     ("revenue", r"^(total )?(net )?(revenues?|sales)( and other income)?$|^total net (revenues?|sales)$"),
     ("depreciation and amortization", r"^depreciation(,)? (and|&) amortization"),
+    ("net ppe", r"^(total )?(net )?property,? (plant,? )?(and|&) equipment(,)?\s*(—|–|-|,)?\s*net|^net property,? (plant,? )?(and|&) equipment"),
     ("total assets", r"^total assets$"),
     ("total liabilities", r"^total liabilities$"),
     ("total current assets", r"^total current assets$"),
@@ -37,6 +38,22 @@ ALIASES = [
     ("diluted eps", r"diluted.*per share|per share.*diluted|^diluted$"),
 ]
 ALIASES = [(name, re.compile(rx, re.I)) for name, rx in ALIASES]
+
+
+# Primary statements, recognised only in a page's first lines (notes merely mention them).
+STATEMENTS = [
+    ("cash flow statement", re.compile(r"statements? of cash flows?", re.I)),
+    ("balance sheet", re.compile(r"balance sheets?|statements? of financial (position|condition)", re.I)),
+    ("comprehensive income statement", re.compile(r"statements? of comprehensive (income|loss)", re.I)),
+    ("income statement", re.compile(r"statements? of (consolidated )?(income|operations|earnings)|income statements?", re.I)),
+    ("equity statement", re.compile(r"statements? of (changes in )?(share|stock)holders'? equity", re.I)),
+]
+HEADER_LINES = 8
+
+
+def statement_type(text: str) -> str | None:
+    head = "\n".join(text.split("\n")[:HEADER_LINES])
+    return next((name for name, rx in STATEMENTS if rx.search(head)), None)
 
 
 def canonical_metric(label: str) -> str | None:
@@ -80,6 +97,7 @@ def _scale(text: str) -> float | None:
 def statement_facts(page: dict, entity: str, annual: bool) -> list[dict]:
     text = page["text"]
     scale = _scale(text)
+    stmt = statement_type(text)
     lines = text.split("\n")
     years: list[str] | None = None
     row_re = num_re = None
@@ -132,11 +150,12 @@ def statement_facts(page: dict, entity: str, annual: bool) -> list[dict]:
                 "doc_id": page["doc_id"],
                 "kind": "number",
                 "entity": entity,
-                "metric": f"{canon} | {label}" if canon else label,
+                "metric": " | ".join(x for x in (canon, label, stmt) if x),
                 "value": tok.replace("$", "").strip(),
                 "value_num": vn,
                 "unit": unit,
-                "period": f"FY{year}" if annual else f"{year} ({page['doc_id']})",
+                # Repeated years (quarterly breakdowns) are not one annual figure; scope them to the filing.
+                "period": f"FY{year}" if annual and len(set(years)) == len(years) else f"{year} ({page['doc_id']})",
                 "qualifier": "none",
                 "qualifier_text": None,
                 "quote": quote,

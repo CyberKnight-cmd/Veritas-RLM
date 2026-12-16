@@ -1,6 +1,6 @@
 mod support;
 use runtime::llm::LlmClient;
-use runtime::subtask::{contradiction_task, default_plan, run_contradiction, sub_llm_batch, SubTask};
+use runtime::subtask::{default_plan, sub_llm_batch, SubTask};
 use serde_json::json;
 use std::time::Duration;
 use support::*;
@@ -55,26 +55,6 @@ fn default_plan_shape() {
     let plan = default_plan(&hits, "q");
     assert_eq!(plan.len(), 4);
     assert!(plan.iter().all(|t| t.page_ids.len() == 2));
-}
-
-#[test]
-fn contradiction_task_needs_two_docs() {
-    assert!(contradiction_task(&[hit("a:p1"), hit("a:p2")], "q").is_none());
-    let t = contradiction_task(&[hit("a:p1"), hit("a:p2"), hit("b:p1"), hit("c:p4"), hit("d:p1")], "q").unwrap();
-    assert_eq!(t.page_ids, vec!["a:p1", "b:p1", "c:p4"]);
-}
-
-#[tokio::test]
-async fn contradiction_output_keeps_shown_pages_only() {
-    let reply = json!({"conflicts": [
-        {"claim_a": "FY2023 revenue ₹1,250 crore", "page_a": "acme-ar-2023:p3", "claim_b": "FY2023 revenue ₹1,205 crore", "page_b": "acme-ar-2024:p2", "conflict_type": "value_mismatch"},
-        {"claim_a": "x", "page_a": "zz:p1", "claim_b": "y", "page_b": "acme-ar-2024:p2", "conflict_type": "value_mismatch"}
-    ]});
-    let s = mock_llm(vec![content(&reply.to_string())]).await;
-    let (_d, store) = fixture_store();
-    let c = run_contradiction(&LlmClient::new(&s.uri()), &store, task(&["acme-ar-2023:p3", "acme-ar-2024:p2"]), Instant::now() + Duration::from_secs(5)).await;
-    assert_eq!(c.len(), 1);
-    assert_eq!(c[0].page_b, "acme-ar-2024:p2");
 }
 
 #[tokio::test]

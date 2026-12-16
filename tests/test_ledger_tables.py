@@ -38,7 +38,7 @@ def test_capex_row_extracted_with_scale_and_sign():
     assert f["value"] == "(1,577)"
     assert f["value_num"] == -1_577_000_000
     assert f["unit"] == "USD"
-    assert f["metric"].startswith("capital expenditure | ")
+    assert f["metric"] == "capital expenditure | Purchases of property, plant and equipment (PP&E) | cash flow statement"
     assert f["quote"] in CASH_FLOW
     assert f["entity"] == "3M" and f["kind"] == "number"
 
@@ -81,4 +81,23 @@ def test_canonical_metric_aliases():
     assert canonical_metric("Total net revenue") == "revenue"
     assert canonical_metric("Cost of sales") == "cost of goods sold"
     assert canonical_metric("Net cash provided by operating activities") == "operating cash flow"
+    assert canonical_metric("Property, plant and equipment — net") == "net ppe"
+    assert canonical_metric("Property and equipment, net") == "net ppe"
     assert canonical_metric("Other — net") is None
+
+
+def test_statement_type_only_from_page_header():
+    note = "NOTE 5. Supplemental Information\n" + "\n".join(["filler"] * 10) + "\nAs shown in the Consolidated Statement of Cash Flows:\n(Millions) 2018 2017\nRevenue 10 9"
+    fs = statement_facts(page(note), "3M", annual=True)
+    assert fs and all(not f["metric"].endswith("statement") for f in fs)
+
+
+def test_balance_sheet_tag():
+    fs = statement_facts(page("3M Company\nConsolidated Balance Sheet\n(Millions) 2018 2017\nTotal assets 36,500 37,987"), "3M", annual=True)
+    assert fs[0]["metric"] == "total assets | Total assets | balance sheet"
+
+
+def test_repeated_year_columns_are_doc_scoped():
+    q = "(In millions) 2018 2018 2017 2017\nNet sales 8,000 7,900 7,500 7,400"
+    fs = statement_facts(page(q), "3M", annual=True)
+    assert fs and all(not f["period"].startswith("FY") for f in fs)

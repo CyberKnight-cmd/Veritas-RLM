@@ -1,0 +1,1 @@
+{"contradiction_id": "c1", "key": {"entity": "Acme Ltd", "metric": "revenue from operations", "period": "FY2023"}, "conflict_type": "value_mismatch", "fact_ids": ["acme-ar-2023:p3:f1", "acme-ar-2024:p2:f1"], "note": "acme-ar-2023 reports ₹1,250 crore, acme-ar-2024 reports restated ₹1,205 crore"}

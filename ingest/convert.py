@@ -31,12 +31,22 @@ def _clean(text: str) -> str:
 
 
 def ocr_pages(pdf: Path, page_nos: list[int]) -> dict[int, str]:
-    """Docling OCR for the given 1-based pages; returns page_no -> text."""
+    """Docling OCR for the given 1-based pages; returns page_no -> text. GPU when it has room, else CPU."""
+    try:
+        return _ocr_pages(pdf, page_nos, "auto")
+    except Exception as e:  # torch raises a RuntimeError subclass naming the CUDA OOM
+        if "out of memory" not in str(e):
+            raise
+        return _ocr_pages(pdf, page_nos, "cpu")
+
+
+def _ocr_pages(pdf: Path, page_nos: list[int], device: str) -> dict[int, str]:
+    from docling.datamodel.accelerator_options import AcceleratorOptions
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import PdfPipelineOptions
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
-    opts = PdfPipelineOptions(do_ocr=True, do_table_structure=False)
+    opts = PdfPipelineOptions(do_ocr=True, do_table_structure=False, accelerator_options=AcceleratorOptions(device=device))
     conv = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
     out: dict[int, list[str]] = {}
     for n in page_nos:

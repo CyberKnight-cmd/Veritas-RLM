@@ -5,11 +5,17 @@ use std::collections::HashMap;
 
 /// Returns `(page_id, fused score, bitmask of the lists it appeared in)`, best first.
 pub fn rrf(lists: &[Vec<(PageId, f32)>], k: f32, per_doc_cap: usize, top_k: usize) -> Vec<(PageId, f32, usize)> {
+    rrf_weighted(lists, &[], k, per_doc_cap, top_k)
+}
+
+/// RRF where list `i` contributes `weights[i] / (k + rank)`; missing weights count as 1.
+pub fn rrf_weighted(lists: &[Vec<(PageId, f32)>], weights: &[f32], k: f32, per_doc_cap: usize, top_k: usize) -> Vec<(PageId, f32, usize)> {
     let mut acc: HashMap<&str, (f32, usize)> = HashMap::new();
     for (li, list) in lists.iter().enumerate() {
+        let w = weights.get(li).copied().unwrap_or(1.0);
         for (rank, (id, _)) in list.iter().enumerate() {
             let e = acc.entry(id).or_default();
-            e.0 += 1.0 / (k + rank as f32 + 1.0);
+            e.0 += w / (k + rank as f32 + 1.0);
             e.1 |= 1 << li;
         }
     }

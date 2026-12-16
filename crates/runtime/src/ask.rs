@@ -1,9 +1,9 @@
 //! One question end to end under a hard deadline (FR-RT-1…7, SRS §5.3).
-use crate::answer::{Answer, Claim, Status, Timings, Verdict};
+use crate::answer::{Answer, Claim, Conflict, ConflictType, Status, Timings, Verdict};
 use crate::deadline::{within, Budget, BudgetCfg};
 use crate::events::Event;
 use crate::llm::{ChatRequest, LlmClient, Message, ToolCall};
-use crate::subtask::{contradiction_task, default_plan, run_contradiction, sub_llm_batch, Extracted, SubTask, MAX_TASKS};
+use crate::subtask::{default_plan, sub_llm_batch, Extracted, SubTask, MAX_TASKS};
 use crate::synth::synthesize;
 use crate::tools::{dispatch, tool_schemas};
 use crate::verify::Verifier;
@@ -224,22 +224,29 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
         }
     };
 
-    // 3. Parallel extraction + contradiction diff, within the slot count.
-    let contra = contradiction_task(&hits, question);
-    let slots = ctx.cfg.slots.min(MAX_TASKS);
-    tasks.truncate(if contra.is_some() { slots.saturating_sub(1).max(1) } else { slots });
+    // 3. Parallel extraction within the slot count. Contradictions come from the ledger, computed offline across
+    // every filing; the runtime LLM diff it replaces was the 7 s straggler and often paired a claim with itself.
+    tasks.truncate(ctx.cfg.slots.min(MAX_TASKS));
+    let conflicts: Vec<Conflict> = ctx
+        .engine
+        .ledger_conflicts(&ledger)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(a, b)| Conflict {
+            claim_a: ledger_line(&a),
+            page_a: a.page_id.clone(),
+            claim_b: ledger_line(&b),
+            page_b: b.page_id.clone(),
+            conflict_type: ConflictType::ValueMismatch,
+        })
+        .collect();
     let until = (Instant::now() + SUB_BUDGET).min(b.t_stop_plan);
     if Instant::now() >= until {
         cut = true;
     }
     let t0 = Instant::now();
     let store = ctx.engine.store();
-    let (sub_facts, conflicts) = tokio::join!(sub_llm_batch(&ctx.llm, store, tasks, until), async {
-        match contra {
-            Some(c) => run_contradiction(&ctx.llm, store, c, until).await,
-            None => Vec::new(),
-        }
-    });
+    let sub_facts = sub_llm_batch(&ctx.llm, store, tasks, until).await;
     t.sub_llm = ms(t0.elapsed());
     let facts: Vec<Extracted> = ledger_facts.into_iter().chain(sub_facts).collect();
     if Instant::now() >= until && until == b.t_stop_plan {

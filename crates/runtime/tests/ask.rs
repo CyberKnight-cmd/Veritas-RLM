@@ -104,3 +104,15 @@ async fn ledger_facts_reach_synthesis() {
     // The sub-LLM mock only knows ₹1,250 crore; the restated ₹1,205 crore can only come from the ledger.
     assert!(user.contains("1,205"), "{user}");
 }
+
+#[tokio::test]
+#[ignore = "needs BGE-M3"]
+async fn ledger_contradictions_are_reported_without_an_llm_diff() {
+    let s = mock_script(vec![tool_call("answer", json!({}))], facts_reply(), synth_reply()).await;
+    let (a, _) = run(&ctx(&s.uri()), Duration::from_secs(20)).await;
+    let pages: Vec<(&str, &str)> = a.conflicts.iter().map(|c| (c.page_a.as_str(), c.page_b.as_str())).collect();
+    assert_eq!(pages, [("acme-ar-2023:p3", "acme-ar-2024:p2")], "{:?}", a.conflicts);
+    assert!(a.conflicts[0].claim_a.contains("1,250") && a.conflicts[0].claim_b.contains("1,205"), "{:?}", a.conflicts);
+    let diffs = bodies(&s).await.into_iter().filter(|b| b["messages"][0]["content"].as_str().unwrap_or("").contains("Find statements that disagree")).count();
+    assert_eq!(diffs, 0, "contradictions come from the ledger, not a runtime LLM call");
+}

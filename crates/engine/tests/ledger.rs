@@ -45,3 +45,31 @@ fn ledger_search_without_year_keeps_all_periods() {
     let got = ix.search("How has 3M capital expenditure trended?", 10).unwrap();
     assert_eq!(got.iter().filter(|f| f.metric.starts_with("capital")).count(), 3);
 }
+
+#[test]
+fn ledger_search_ignores_boilerplate_and_expands_abbreviations() {
+    let facts = vec![
+        fact(1, "3M", "3m-2018-10k", "Information shown for the year end balance used by public analysts", "FY2018", "1"),
+        fact(2, "3M", "3m-2018-10k", "net ppe | Property, plant and equipment — net", "FY2018", "8,738"),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    FactsIndex::build(&facts, d.path()).unwrap();
+    let ix = FactsIndex::open(d.path()).unwrap();
+    let q = "Assume that you are a public equities analyst. Answer the following question by primarily using information \
+             that is shown in the balance sheet: what is the year end FY2018 net PPNE for 3M? Answer in USD billions.";
+    let got = ix.search(q, 10).unwrap();
+    assert_eq!(got.first().map(|f| f.fact_id.as_str()), Some("3m-2018-10k:p1:f2"), "{:?}", got.iter().map(|f| &f.fact_id).collect::<Vec<_>>());
+}
+
+#[test]
+fn ledger_search_prefers_the_named_statement() {
+    let facts = vec![
+        fact(1, "3M", "3m-2018-10k", "revenue | Net sales", "FY2018", "32,765"),
+        fact(2, "3M", "3m-2018-10k", "revenue | Net sales | income statement", "FY2018", "32,765"),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    FactsIndex::build(&facts, d.path()).unwrap();
+    let ix = FactsIndex::open(d.path()).unwrap();
+    let got = ix.search("What is 3M's FY2018 net revenue? Use the details shown in the income statement.", 10).unwrap();
+    assert_eq!(got[0].fact_id, "3m-2018-10k:p1:f2");
+}

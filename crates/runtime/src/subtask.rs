@@ -1,9 +1,9 @@
 //! `sub_llm_batch`: parallel extraction over locked page_id handles (FR-RT-2, FR-RT-3).
-use crate::answer::Conflict;
+//! Contradictions are not found here: they come from the ledger (`Engine::ledger_conflicts`).
 use crate::deadline::within;
 use crate::llm::{ChatRequest, LlmClient, Message};
 use crate::prompts;
-use engine::{lexical::doc_of, Hit, PageId, PageStore};
+use engine::{Hit, PageId, PageStore};
 use futures::future::join_all;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,7 +15,6 @@ pub const MAX_PAGES: usize = 3;
 const MAX_TOKENS: u32 = 220;
 const MAX_FACTS: usize = 3;
 const FACT_CHARS: usize = 150;
-const CONTRA_TOKENS: u32 = 300;
 
 #[derive(Debug, Clone)]
 pub struct SubTask {
@@ -61,38 +60,10 @@ pub async fn sub_llm_batch(llm: &LlmClient, store: &PageStore, mut tasks: Vec<Su
     join_all(runs).await.into_iter().flatten().flatten().collect()
 }
 
-/// Cross-document diff over one task; conflicts must cite pages shown to the model.
-pub async fn run_contradiction(llm: &LlmClient, store: &PageStore, mut t: SubTask, until: Instant) -> Vec<Conflict> {
-    t.page_ids.truncate(MAX_PAGES);
-    let item = json!({"type": "object", "required": ["claim_a", "page_a", "claim_b", "page_b", "conflict_type"], "properties": {
-        "claim_a": {"type": "string"}, "page_a": {"type": "string", "enum": t.page_ids},
-        "claim_b": {"type": "string"}, "page_b": {"type": "string", "enum": t.page_ids},
-        "conflict_type": {"enum": ["value_mismatch", "date_mismatch", "rule_conflict", "exception_conflict"]}}});
-    let Some(v) = within(until, run_task(llm, store, &t, prompts::CONTRADICTION, schema("conflicts", item, "conflicts", 2), CONTRA_TOKENS)).await.flatten() else {
-        return Vec::new();
-    };
-    let all: Vec<Conflict> = serde_json::from_value(v["conflicts"].clone()).unwrap_or_default();
-    all.into_iter().filter(|c| t.page_ids.contains(&c.page_a) && t.page_ids.contains(&c.page_b) && c.page_a != c.page_b).collect()
-}
-
 /// Top 8 hits as 4 tasks of 2 pages.
 pub fn default_plan(hits: &[Hit], question: &str) -> Vec<SubTask> {
     let ids: Vec<PageId> = hits.iter().take(8).map(|h| h.page_id.clone()).collect();
     ids.chunks(2)
         .map(|c| SubTask { instruction: format!("Extract every fact that helps answer: {question}"), page_ids: c.to_vec() })
         .collect()
-}
-
-/// Best page from each of the top 3 documents, if the hits span ≥ 2 documents.
-pub fn contradiction_task(hits: &[Hit], question: &str) -> Option<SubTask> {
-    let mut docs: Vec<&str> = Vec::new();
-    let mut ids = Vec::new();
-    for h in hits {
-        let d = doc_of(&h.page_id);
-        if !docs.contains(&d) && docs.len() < 3 {
-            docs.push(d);
-            ids.push(h.page_id.clone());
-        }
-    }
-    (docs.len() >= 2).then(|| SubTask { instruction: format!("Do these documents disagree about: {question}"), page_ids: ids })
 }

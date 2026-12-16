@@ -8,6 +8,7 @@ use tantivy::schema::{Field, IndexRecordOption, Schema, Value, STORED, STRING, T
 use tantivy::{doc, Index, IndexReader, TantivyDocument, Term};
 
 struct Fields {
+    fact_id: Field,
     entity: Field,
     metric: Field,
     doc_id: Field,
@@ -19,6 +20,32 @@ struct Fields {
 /// Lowercase alphanumerics only: "Johnson & Johnson" and "JOHNSON_JOHNSON" both become "johnsonjohnson".
 fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Question words that never name a metric (FinanceBench-style boilerplate included).
+const STOP: &[&str] = &[
+    "a", "about", "according", "all", "amount", "an", "analyst", "and", "answer", "any", "are", "as", "assume", "at", "based",
+    "be", "billion", "billions", "by", "calculate", "can", "company", "compared", "data", "details", "did", "do", "does", "end",
+    "equities", "following", "for", "from", "give", "has", "have", "how", "if", "in", "information", "is", "it", "its", "line",
+    "item", "items", "million", "millions", "number", "of", "on", "or", "primarily", "public", "question", "relying", "response",
+    "round", "shown", "that", "the", "their", "this", "to", "total", "two", "decimal", "places",
+    "usd", "use", "using", "value", "was", "were", "what", "which", "with", "year", "years", "you", "your", "fiscal", "fy",
+];
+
+/// Finance abbreviations analysts use for statement line items.
+fn expand(q: &str) -> String {
+    const ABBR: [(&str, &str); 9] = [
+        (r"\bp&l\b|\bprofit and loss\b", "income statement"),
+        (r"\bpp&?n?e\b", "property plant equipment"),
+        (r"\bcapex\b", "capital expenditure"),
+        (r"\bcogs\b", "cost goods sold"),
+        (r"\bd&a\b", "depreciation amortization"),
+        (r"\beps\b", "per share"),
+        (r"\bsg&a\b", "selling general administrative"),
+        (r"\bebit\b", "operating income"),
+        (r"\bocf\b|\bcash from operations\b", "operating cash flow"),
+    ];
+    ABBR.iter().fold(q.to_lowercase(), |acc, (rx, to)| regex::Regex::new(rx).map_or(acc.clone(), |r| r.replace_all(&acc, *to).into_owned()))
 }
 
 /// Entity key without legal suffixes, so "Acme Ltd" matches a question that says "Acme".
@@ -34,6 +61,7 @@ fn entity_key(s: &str) -> String {
 fn schema() -> (Schema, Fields) {
     let mut b = Schema::builder();
     let f = Fields {
+        fact_id: b.add_text_field("fact_id", STRING),
         entity: b.add_text_field("entity", TEXT),
         metric: b.add_text_field("metric", TEXT),
         doc_id: b.add_text_field("doc_id", STRING),
@@ -50,6 +78,8 @@ pub struct FactsIndex {
     f: Fields,
     /// Normalised entity names, for spotting which entities a question is about.
     entities: Vec<String>,
+    /// fact_id -> fact_ids it contradicts (from the ledger's contradictions.jsonl).
+    conflicts: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl FactsIndex {
@@ -62,7 +92,7 @@ impl FactsIndex {
         let index = Index::create_in_dir(dir, schema)?;
         let mut w = index.writer_with_num_threads::<TantivyDocument>(1, 50_000_000)?;
         for x in facts {
-            w.add_document(doc!(f.entity => x.entity.as_str(), f.metric => x.metric.as_str(),
+            w.add_document(doc!(f.fact_id => x.fact_id.as_str(), f.entity => x.entity.as_str(), f.metric => x.metric.as_str(),
                 f.doc_id => x.doc_id.as_str(), f.entity_key => entity_key(&x.entity), f.period => x.period.as_deref().unwrap_or(""),
                 f.json => serde_json::to_string(x)?))?;
         }
@@ -78,8 +108,38 @@ impl FactsIndex {
         let index = Index::open_in_dir(dir)?;
         let reader = index.reader()?;
         let (_, f) = schema();
-        let entities = std::fs::read(dir.join("entities.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Ok(FactsIndex { index, reader, f, entities })
+        let read = |name: &str| std::fs::read(dir.join(name)).ok();
+        let entities = read("entities.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let conflicts = read("conflicts.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Ok(FactsIndex { index, reader, f, entities, conflicts })
+    }
+
+    /// Stores contradiction groups (each a list of fact_ids) as a fact_id -> others map next to the index.
+    pub fn write_conflicts(groups: &[Vec<String>], dir: &Path) -> Result<()> {
+        let mut map: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+        for g in groups {
+            for a in g {
+                map.entry(a).or_default().extend(g.iter().filter(|b| *b != a).map(String::as_str));
+            }
+        }
+        std::fs::write(dir.join("conflicts.json"), serde_json::to_vec(&map)?)?;
+        Ok(())
+    }
+
+    pub fn get(&self, fact_id: &str) -> Result<Option<Fact>> {
+        let searcher = self.reader.searcher();
+        let q = TermQuery::new(Term::from_field_text(self.f.fact_id, fact_id), IndexRecordOption::Basic);
+        let Some((_, addr)) = searcher.search(&q, &TopDocs::with_limit(1).order_by_score())?.into_iter().next() else {
+            return Ok(None);
+        };
+        let d: TantivyDocument = searcher.doc(addr)?;
+        Ok(Some(serde_json::from_str(d.get_first(self.f.json).and_then(|v| v.as_str()).unwrap_or("{}"))?))
+    }
+
+    /// Facts that contradict `fact_id`.
+    pub fn conflicts_of(&self, fact_id: &str) -> Result<Vec<Fact>> {
+        let ids = self.conflicts.get(fact_id).map(Vec::as_slice).unwrap_or_default();
+        Ok(ids.iter().filter_map(|id| self.get(id).transpose()).collect::<Result<_>>()?)
     }
 
     /// Ledger-first lookup from a raw question: facts about the entities it names, for the years it names
@@ -102,7 +162,17 @@ impl FactsIndex {
                 clauses.push((Occur::Should, Box::new(BoostQuery::new(term(self.f.period, &format!("FY{y}")), 2.0))));
             }
         }
-        let (metric_q, _) = QueryParser::for_index(&self.index, vec![self.f.metric]).parse_query_lenient(question);
+        let words: Vec<String> = expand(question)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() > 1 && !STOP.contains(w) && !w.chars().all(|c| c.is_ascii_digit()))
+            .filter(|w| !(w.starts_with("fy") && w[2..].chars().all(|c| c.is_ascii_digit())))
+            .filter(|w| !ents.iter().any(|e| String::as_str(e) == *w))
+            .map(str::to_string)
+            .collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (metric_q, _) = QueryParser::for_index(&self.index, vec![self.f.metric]).parse_query_lenient(&words.join(" "));
         clauses.push((Occur::Must, metric_q));
         let searcher = self.reader.searcher();
         let top = searcher.search(&BooleanQuery::new(clauses), &TopDocs::with_limit(limit.max(1)).order_by_score())?;

@@ -1,4 +1,5 @@
-"""uv run python -m ledger tables --pages data/pages.jsonl --out data/facts.tables.jsonl"""
+"""uv run python -m ledger tables --pages data/pages.jsonl --out data/facts.tables.jsonl
+uv run python -m ledger contradictions --facts data/facts.tables.jsonl --out data/contradictions.jsonl"""
 import argparse
 import json
 import sys
@@ -6,6 +7,7 @@ import time
 from pathlib import Path
 
 from contracts.validate import validate_obj
+from ledger.contradictions import find_contradictions
 from ledger.tables import doc_meta, statement_facts
 
 
@@ -24,15 +26,31 @@ def tables(pages: Path, out: Path) -> None:
     print(f"{n_facts} facts from {n_pages} pages in {time.perf_counter() - t0:.1f}s", file=sys.stderr)
 
 
+def contradictions(facts: Path, out: Path) -> None:
+    t0 = time.perf_counter()
+    rows = [json.loads(l) for l in facts.open(encoding="utf-8")]
+    found = find_contradictions(rows)
+    with out.open("w", encoding="utf-8") as dst:
+        for c in found:
+            validate_obj(c, "contradictions")
+            dst.write(json.dumps(c, ensure_ascii=False) + "\n")
+    print(f"{len(found)} contradictions from {len(rows)} facts in {time.perf_counter() - t0:.1f}s", file=sys.stderr)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("tables")
     t.add_argument("--pages", type=Path, required=True)
     t.add_argument("--out", type=Path, required=True)
+    c = sub.add_parser("contradictions")
+    c.add_argument("--facts", type=Path, required=True)
+    c.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     if a.cmd == "tables":
         tables(a.pages, a.out)
+    else:
+        contradictions(a.facts, a.out)
     return 0
 
 

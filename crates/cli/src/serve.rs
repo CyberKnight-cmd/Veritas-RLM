@@ -62,7 +62,7 @@ async fn health_handler(State(s): State<AppState>) -> Json<serde_json::Value> {
 struct SearchReq {
     q: String,
     k: Option<usize>,
-    /// dense (default) | bm25 | hybrid (RRF, no per-doc cap)
+    /// dense (default) | bm25 | hybrid (RRF, no per-doc cap) | ledger (pages of matching ledger rows)
     mode: Option<String>,
 }
 
@@ -72,6 +72,10 @@ async fn search_handler(State(s): State<AppState>, Query(req): Query<SearchReq>)
     let k = req.k.unwrap_or(5).clamp(1, 50);
     let run = move || match req.mode.as_deref().unwrap_or("dense") {
         "bm25" => engine.bm25_search(&req.q, k),
+        "ledger" => engine.ledger_search(&req.q, k).map(|fs| {
+            let mut seen = std::collections::HashSet::new();
+            fs.into_iter().filter(|f| seen.insert(f.page_id.clone())).map(|f| (f.page_id, 0.0)).collect()
+        }),
         "hybrid" => engine.hybrid_search(&req.q, k, k).map(|h| h.into_iter().map(|h| (h.page_id, h.score)).collect()),
         _ => engine.dense_search(&req.q, k),
     };

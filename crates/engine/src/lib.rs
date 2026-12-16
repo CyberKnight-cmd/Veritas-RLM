@@ -9,6 +9,6 @@ pub use dense::{ort_env, Dense, Embedder};
 pub use engine::{BuildStats, Engine};
 pub use facts::FactsIndex;
 pub use lexical::Lexical;
-pub use rrf::rrf;
+pub use rrf::{rrf, rrf_weighted};
 pub use store::PageStore;
 pub use types::*;

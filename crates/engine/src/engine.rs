@@ -2,7 +2,7 @@
 use crate::dense::{Dense, Embedder};
 use crate::facts::FactsIndex;
 use crate::lexical::{self, snippet, Lexical};
-use crate::rrf::rrf;
+use crate::rrf::rrf_weighted;
 use crate::store::PageStore;
 use crate::types::{load_jsonl, DocId, Fact, Hit, HitSource, Page, PageId};
 use anyhow::Result;
@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const RRF_K: f32 = 60.0;
+/// Dense weighted 3:1 over BM25: on 12k 10-K pages equal weights fell below dense alone (R@5 35% vs 49%), 1:3 restored 47%.
+const BM25_WEIGHT: f32 = 1.0;
+const DENSE_WEIGHT: f32 = 3.0;
 const FUSE_DEPTH: usize = 100;
 const SNIPPET_RADIUS: usize = 100;
 
@@ -49,9 +52,21 @@ impl Engine {
     }
 
     /// (Re)builds only the ledger index inside an existing engine dir; pages and vectors are untouched.
-    pub fn build_facts(facts: &Path, out: &Path) -> Result<usize> {
-        let facts: Vec<Fact> = load_jsonl(facts)?;
-        FactsIndex::build(&facts, &out.join("facts"))?;
+    /// A `contradictions.jsonl` next to the facts file is loaded too.
+    pub fn build_facts(facts_path: &Path, out: &Path) -> Result<usize> {
+        let facts: Vec<Fact> = load_jsonl(facts_path)?;
+        let dir = out.join("facts");
+        FactsIndex::build(&facts, &dir)?;
+        let contra = facts_path.with_file_name("contradictions.jsonl");
+        let groups: Vec<Vec<String>> = if contra.exists() {
+            load_jsonl::<serde_json::Value>(&contra)?
+                .iter()
+                .map(|c| c["fact_ids"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        FactsIndex::write_conflicts(&groups, &dir)?;
         Ok(facts.len())
     }
 
@@ -80,7 +95,7 @@ impl Engine {
         let dense = self.dense.search(&qvec[0], FUSE_DEPTH)?;
         let words: Vec<String> = query.split_whitespace().filter(|w| w.len() > 2).map(regex::escape).collect();
         let word_re = regex::Regex::new(&format!("(?i){}", words.join("|"))).ok().filter(|_| !words.is_empty());
-        Ok(rrf(&[bm25, dense], RRF_K, per_doc_cap, top_k)
+        Ok(rrf_weighted(&[bm25, dense], &[BM25_WEIGHT, DENSE_WEIGHT], RRF_K, per_doc_cap, top_k)
             .into_iter()
             .filter_map(|(id, score, mask)| {
                 let p = self.store.get(&id)?;
@@ -115,6 +130,22 @@ impl Engine {
     /// Ledger-first facts for a raw question (see `FactsIndex::search`); empty without a ledger.
     pub fn ledger_search(&self, question: &str, limit: usize) -> Result<Vec<Fact>> {
         self.facts.as_ref().map_or(Ok(Vec::new()), |f| f.search(question, limit))
+    }
+
+    /// Cross-document contradictions touching these ledger rows, as (row, conflicting row), each pair once.
+    pub fn ledger_conflicts(&self, facts: &[Fact]) -> Result<Vec<(Fact, Fact)>> {
+        let Some(ix) = &self.facts else { return Ok(Vec::new()) };
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for a in facts {
+            for b in ix.conflicts_of(&a.fact_id)? {
+                let key = if a.fact_id < b.fact_id { (a.fact_id.clone(), b.fact_id.clone()) } else { (b.fact_id.clone(), a.fact_id.clone()) };
+                if seen.insert(key) {
+                    out.push((a.clone(), b));
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn facts_lookup(&self, entity: Option<&str>, metric: Option<&str>, doc_filter: Option<&[DocId]>, limit: usize) -> Result<Vec<Fact>> {

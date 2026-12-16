@@ -14,7 +14,7 @@ KS = (1, 5, 10, 20, 50)
 
 def main() -> None:
     qs = [json.loads(l) for l in QUESTIONS.open()]
-    for mode in ("bm25", "dense", "hybrid"):
+    for mode in ("bm25", "dense", "hybrid", "ledger"):
         hit = {k: 0 for k in KS}
         ms = []
         for q in qs:
