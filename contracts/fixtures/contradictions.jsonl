@@ -1,0 +1,1 @@
+{"contradiction_id": "c1", "key": {"entity": "Acme Ltd", "metric": "revenue from operations", "period": "FY2023"}, "conflict_type": "value_mismatch", "fact_ids": ["acme-ar-2023:p3:f1", "acme-ar-2024:p2:f1"], "note": "FY2023 revenue from operations is ₹1,250 crore in the FY2023 report and ₹1,205 crore (restated) in the FY2024 report."}

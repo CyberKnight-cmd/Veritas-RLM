@@ -115,3 +115,59 @@ def test_tables_are_not_in_text(pages):
     # ING-R4: tables live in tables_md only.
     for p in pages:
         assert "|---" not in p["text"] and "| ---" not in p["text"], p["page_id"]
+
+
+# ---------------------------------------------------------------- facts + contradictions
+
+REVENUE_PAIR = {"acme-ar-2023:p3:f1": 12500000000, "acme-ar-2024:p2:f1": 12050000000}
+
+
+@pytest.fixture(scope="module")
+def facts() -> list[dict]:
+    return load("facts.jsonl")
+
+
+def test_facts_validate():
+    assert validate_jsonl(FIX / "facts.jsonl", "facts") >= len(CANON)
+
+
+def test_every_canon_page_has_a_fact(facts):
+    assert set(CANON) <= {f["page_id"] for f in facts}
+
+
+def test_fact_ids_follow_page_ids(facts, by_id):
+    seen: dict[str, int] = {}
+    for f in facts:
+        page = by_id[f["page_id"]]
+        assert f["doc_id"] == page["doc_id"]
+        seen[f["page_id"]] = seen.get(f["page_id"], 0) + 1
+        assert f["fact_id"] == f"{f['page_id']}:f{seen[f['page_id']]}"
+
+
+def test_fact_quotes_are_verbatim(facts, by_id):
+    # LED-R2/R3: a quote is an exact substring of the page text or of one table.
+    for f in facts:
+        page = by_id[f["page_id"]]
+        assert f["quote"] in page["text"] or any(f["quote"] in t for t in page["tables_md"]), f["fact_id"]
+
+
+def test_planted_revenue_pair(facts):
+    pair = {f["fact_id"]: f for f in facts if f["fact_id"] in REVENUE_PAIR}
+    assert set(pair) == set(REVENUE_PAIR)
+    for fact_id, f in pair.items():
+        assert (f["entity"], f["metric"], f["period"], f["unit"]) == ("Acme Ltd", "revenue from operations", "FY2023", "INR")
+        assert f["value_num"] == REVENUE_PAIR[fact_id]
+
+
+def test_exception_facts_carry_their_qualifier(facts):
+    qualifiers = {f["page_id"]: f["qualifier"] for f in facts if f["kind"] == "exception"}
+    assert qualifiers == {"acme-ar-2023:p7": "unless", "state-policy-2022:p2": "notwithstanding"}
+
+
+def test_one_planted_contradiction(facts):
+    assert validate_jsonl(FIX / "contradictions.jsonl", "contradictions") == 1
+    (c,) = load("contradictions.jsonl")
+    assert c["conflict_type"] == "value_mismatch"
+    assert set(c["fact_ids"]) == set(REVENUE_PAIR)
+    assert c["key"] == {"entity": "Acme Ltd", "metric": "revenue from operations", "period": "FY2023"}
+    assert set(c["fact_ids"]) <= {f["fact_id"] for f in facts}
