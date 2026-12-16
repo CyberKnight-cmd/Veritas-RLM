@@ -65,3 +65,33 @@ pub fn hit(page_id: &str) -> engine::Hit {
         source: engine::HitSource::Both,
     }
 }
+
+/// `ordered` replies are served once each, first; then any non-streaming request gets `json_default`
+/// and any streaming request gets `stream_reply`.
+pub async fn mock_script(ordered: Vec<ResponseTemplate>, json_default: ResponseTemplate, stream_reply: ResponseTemplate) -> MockServer {
+    use wiremock::matchers::body_partial_json;
+    let server = MockServer::start().await;
+    for r in ordered {
+        Mock::given(method("POST")).and(path("/v1/chat/completions")).and(body_partial_json(json!({"stream": false})))
+            .respond_with(r).up_to_n_times(1).with_priority(1).mount(&server).await;
+    }
+    Mock::given(method("POST")).and(body_partial_json(json!({"stream": true}))).respond_with(stream_reply).with_priority(2).mount(&server).await;
+    Mock::given(method("POST")).and(body_partial_json(json!({"stream": false}))).respond_with(json_default).with_priority(3).mount(&server).await;
+    server
+}
+
+pub fn fixture_engine() -> std::sync::Arc<engine::Engine> {
+    use std::sync::{Arc, OnceLock};
+    static E: OnceLock<(tempfile::TempDir, Arc<engine::Engine>)> = OnceLock::new();
+    E.get_or_init(|| {
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        std::env::set_var("VERITAS_EMBED_CACHE", root.join("models/fastembed"));
+        let d = tempfile::tempdir().unwrap();
+        let fx = root.join("contracts/fixtures");
+        engine::Engine::build(&fx.join("pages.jsonl"), Some(&fx.join("facts.jsonl")), d.path()).unwrap();
+        let e = Arc::new(engine::Engine::open(d.path()).unwrap());
+        (d, e)
+    })
+    .1
+    .clone()
+}
