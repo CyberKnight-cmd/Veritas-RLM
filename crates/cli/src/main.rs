@@ -54,7 +54,9 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
-    /// HTTP/SSE API for the demo.
+    /// Terminal app: ask with a live deadline, read cited pages, browse ledger, contradictions, library, eval.
+    Tui,
+    /// HTTP/SSE API.
     Serve {
         #[arg(long, default_value_t = 7070)]
         port: u16,
@@ -144,6 +146,11 @@ async fn main() -> Result<()> {
                 writeln!(f, "{}", serde_json::to_string(c)?)?;
             }
             println!("verified {} claims -> {}", claims.len(), out.display());
+        }
+        Cmd::Tui => {
+            let opts = cli::tui::Opts { deadline_ms: cfg.deadline_ms, corpus: cfg.corpus_dir.clone(), eval: cfg.eval_dir.clone(), questions: "demo/questions.txt".into(), log: "data/tui.log".into() };
+            let ctx = Arc::new(context(&cfg).await?);
+            tokio::task::spawn_blocking(move || cli::tui::run(ctx, opts)).await??;
         }
         Cmd::Serve { port } => {
             let deadline = cfg.deadline_ms;

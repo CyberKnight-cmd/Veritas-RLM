@@ -61,7 +61,10 @@ pub async fn synthesize(
     };
     let mut claims = Vec::new();
     let run = async {
-        let Ok(mut stream) = llm.chat_stream(&req).await else { return };
+        let mut stream = match llm.chat_stream(&req).await {
+            Ok(s) => s,
+            Err(e) => return eprintln!("synthesis: {e}"),
+        };
         let mut buf = String::new();
         while let Some(Ok(delta)) = stream.next().await {
             buf.push_str(&delta);

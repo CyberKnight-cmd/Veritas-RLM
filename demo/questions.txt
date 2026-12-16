@@ -1,0 +1,10 @@
+# Example questions for `veritas tui` (↑ in the Ask box; last line comes up first).
+# All are FinanceBench questions the v5 pass answered correctly.
+Did Ulta Beauty's wages expense as a percent of net sales increase or decrease in FY2023?
+By how much did Pepsico increase its unsecured five year revolving credit agreement on May 26, 2023?
+Has Microsoft increased its debt on balance sheet between FY2023 and the FY2022 period?
+Which region had the worst topline performance for MGM during FY2022?
+What is Kraft Heinz's FY2019 inventory turnover ratio? Inventory turnover ratio is defined as: (FY2019 COGS) / (average inventory between FY2018 and FY2019).
+How does Boeing's effective tax rate in FY2022 compare to FY2021?
+What are major acquisitions that AMCOR has done in FY2023, FY2022 and FY2021?
+What is the FY2018 capital expenditure amount (in USD millions) for 3M?

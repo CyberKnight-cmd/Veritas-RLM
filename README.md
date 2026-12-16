@@ -67,7 +67,7 @@ flowchart LR
 | `contracts/` | both (PR needs both reviews) | File/API schemas + fixture corpus. The **only** coupling between the two halves |
 | `crates/engine/` | Member A | Rust lib: Tantivy BM25, USearch vectors, RRF, regex sweeps, page store |
 | `crates/runtime/` | Member A | Rust lib: RLM tool loop, deadline guard, llama-server client, verifier |
-| `crates/cli/` | Member A | Rust binary `veritas`: `index`, `ask`, `verify`, `serve` |
+| `crates/cli/` | Member A | Rust binary `veritas`: `index`, `ask`, `verify`, `serve`, `tui` (the demo) |
 | `ingest/` | Member B | PDF → `pages.jsonl` (page router + Docling) |
 | `ledger/` | Member B | `pages.jsonl` → `facts.jsonl`, `contradictions.jsonl`, `summary.json` |
 | `demo/` | Member B | Demo UI + baseline comparison (chunk-and-summarise vs ours) |
@@ -81,8 +81,28 @@ LLM: `Qwen3.5-4B-Q4_K_M.gguf` (unsloth), served by llama.cpp `llama-server` (CUD
 
 ```bash
 ~/llama.cpp/build/bin/llama-server -m ~/models/Qwen3.5-4B-Q4_K_M.gguf \
-  -ngl 99 -c 16384 -np 4 -ub 256 --jinja --reasoning-budget 0 --port 8080
+  -ngl 99 -c 32768 -np 2 -ub 256 --jinja --reasoning-budget 0 --port 8080
 ```
+
+Each slot gets `c / np` tokens of context; an answer prompt (8 page excerpts plus ledger rows) needs about 5k, so keep it at 16k per slot.
+
+## Demo
+
+```bash
+target/release/veritas tui
+```
+
+A terminal app over the whole library, offline:
+
+| Screen | What it shows |
+|---|---|
+| **1 Ask** | Type a question (↑ for examples from `demo/questions.txt`). A gauge counts down to the deadline while claims stream in; each turns ✓ once checked against its page. Select a claim and the cited page opens on the right with the supporting lines lit; `h`/`l` steps through its citations. |
+| **2 Ledger** | Live search over every extracted fact; each row opens its source page with the quote lit. ⚠ marks rows in a contradiction. |
+| **3 Conflicts** | Every cross-document contradiction, with both pages side by side. |
+| **4 Library** | All filings; flip through any page. |
+| **5 Eval** | Every tuning pass against the dense top-k baseline, and where the misses are. |
+
+`o` opens the real PDF at the page on screen; `?` lists all keys. Library warnings go to `data/tui.log` so they cannot tear the screen.
 
 ## Headline latency targets
 
