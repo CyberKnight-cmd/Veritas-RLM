@@ -15,6 +15,8 @@ const BATCH: usize = 16;
 pub struct Verifier {
     session: Mutex<Session>,
     tok: Tokenizer,
+    /// Same tokenizer without truncation/padding, for counting and chunking whole pages.
+    raw: Tokenizer,
     inputs: Vec<String>,
     tau: f32,
 }
@@ -28,20 +30,22 @@ impl Verifier {
             .map_err(ort_err)?
             .commit_from_file(model_dir.join("model.onnx"))?;
         let inputs = session.inputs().iter().map(|o| o.name().to_string()).collect();
-        let mut tok = Tokenizer::from_file(model_dir.join("tokenizer.json")).map_err(|e| anyhow!(e))?;
+        let mut raw = Tokenizer::from_file(model_dir.join("tokenizer.json")).map_err(|e| anyhow!(e))?;
+        raw.with_truncation(None).map_err(|e| anyhow!(e))?; // the exported tokenizer.json ships with truncation at 512
+        let mut tok = raw.clone();
         tok.with_truncation(Some(TruncationParams { max_length: MAX_LEN, strategy: TruncationStrategy::OnlyFirst, ..Default::default() }))
             .map_err(|e| anyhow!(e))?;
         tok.with_padding(Some(PaddingParams::default()));
-        Ok(Verifier { session: Mutex::new(session), tok, inputs, tau })
+        Ok(Verifier { session: Mutex::new(session), tok, raw, inputs, tau })
     }
 
     pub fn token_len(&self, text: &str) -> usize {
-        self.tok.encode(text, false).map_or(0, |e| e.len())
+        self.raw.encode(text, false).map_or(0, |e| e.len())
     }
 
     /// Windows of ≤ 400 tokens, cut at token offsets.
     pub fn chunk(&self, text: &str) -> Vec<String> {
-        let Ok(enc) = self.tok.encode(text, false) else { return vec![text.to_string()] };
+        let Ok(enc) = self.raw.encode(text, false) else { return vec![text.to_string()] };
         let offs = enc.get_offsets();
         if offs.len() <= CHUNK_TOKENS {
             return vec![text.to_string()];
@@ -79,14 +83,16 @@ impl Verifier {
         Ok(out)
     }
 
-    /// Max score over all chunks of the cited pages; sets `score` and `verdict`.
+    /// Max score over all chunks of the cited pages (each prefixed with its document title); sets `score` and `verdict`.
     pub fn verify(&self, engine: &Engine, claims: &mut [Claim]) -> Result<()> {
         let mut pairs = Vec::new();
         let mut owner = Vec::new();
         for (i, c) in claims.iter().enumerate() {
             for p in engine.read_pages(&c.page_ids)? {
+                // Pages rarely repeat who they are about; the title supplies the entity.
+                let title = p.doc_title.as_deref().unwrap_or(&p.doc_id);
                 for ch in self.chunk(&p.body()) {
-                    pairs.push((ch, c.text.clone()));
+                    pairs.push((format!("Document: {title}\n\n{ch}"), c.text.clone()));
                     owner.push(i);
                 }
             }
