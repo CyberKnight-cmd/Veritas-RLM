@@ -12,9 +12,11 @@ within 1% (with percentage/ratio and rounding equivalence), otherwise an LLM jud
 `demo/eval.py` runs it; every answer, citation and timing is in `data/eval/full150.jsonl`.
 
 - **Veritas**: the shipped defaults: ledger rows for the question, then the 8 best pages from hybrid search,
-  read whole; arithmetic computed by the runtime; every claim verified; 20 s deadline.
-- **RAG baseline**: dense top-5 pages by BGE-M3 (the same embeddings Veritas uses), one LLM call that answers
-  from them and cites pages. The usual "chat with your documents" design.
+  each read through a 2,000-character window centred on the question's terms; arithmetic computed by the
+  runtime; every claim verified; 20 s deadline.
+- **RAG baseline**: dense top-5 pages by BGE-M3 (the same embeddings Veritas uses), the first 2,000
+  characters of each (or the whole page, third column), one LLM call that answers from them and cites pages.
+  The usual "chat with your documents" design.
 
 | | **Veritas** | RAG baseline, pages cut to 2,000 chars | RAG baseline, full pages |
 |---|---:|---:|---:|
@@ -92,10 +94,11 @@ Questions with answers checked by hand against the pages: `demo/india-finance.ts
 |---|---|
 | Answer, FinanceBench (p50 / p95) | 7.4 s / 10.6 s on a free 6 GB GPU (50-question sample); 12.1 s / 20.0 s in the 150-question run with the GPU partly taken (see ²) |
 | Search, ledger and page reads per question | about 60 ms |
-| Reading pages: digital | seconds per thousand pages (text layer) |
-| Reading pages: scanned (OCR, CPU, 4 workers) | about 15 pages a minute |
-| Search index (BGE-M3 on CPU while the LLM holds the GPU) | about 1.5 pages a second |
-| Narrative facts (background, one LLM slot) | about 4-6 s a page |
+| Reading pages: digital (text layer) | 1,518 pages of the unseen set in under a minute |
+| Reading pages: scanned (Docling OCR on CPU, 4 workers) | about 14 pages a minute: the 298-page 1958 RBI scan in 22 min |
+| Search index (BGE-M3 on CPU while the LLM holds the GPU) | about 1.3 pages a second: 1,816 pages in 23 min |
+| **Unseen set, PDFs to first question** | **45 min** for 1,816 pages (336 scanned); about 13 min for 1,000 digital pages |
+| Narrative facts (background, LLM) | about 16 pages a minute with 2 workers (overnight), 8 with 1 (app in use) |
 | Summary of a set (background) | about a minute per document |
 
 ## Reproduce

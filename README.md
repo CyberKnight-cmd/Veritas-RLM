@@ -38,7 +38,7 @@ Built for **PS3: Summarize huge document sets without losing details** (page cit
 ## What it does
 
 - **Answers with proof.** Ask in plain language. Claims stream in under a hard deadline (20 s by default, shown as a countdown); each cites the pages it came from and turns ✓ once a verifier model has checked it against those pages. Select one and the page opens beside it with the supporting lines lit.
-- **Reads everything, not the top 5 chunks.** Every page goes into a **fact ledger**: each figure, date and exception, with its quote and page. Questions start from the ledger, then read the best pages in full.
+- **Reads everything, not the top 5 chunks.** Every page goes into a **fact ledger**: each figure, date and exception, with its quote and page. Questions start from the ledger, then read the most relevant passage of each of the best pages.
 - **Summarises the whole set.** A summary per document and across all of them, built from the ledger, every point checked against its page.
 - **Flags contradictions.** When two documents report different values for the same figure, both pages are shown side by side.
 - **Takes any PDF.** Drag a file or folder onto the window. Digital and scanned pages are both handled (each page is checked for a text layer; scans go through OCR), and you can ask questions as soon as the pages are indexed while the ledger and summary fill in behind.
@@ -104,7 +104,7 @@ flowchart LR
     I --> H
 ```
 
-The difference from RAG is where completeness comes from. RAG decides at question time which few chunks exist; Veritas reads every page once, ahead of time, into rows that can be searched, counted and compared, so a figure on page 873 is as reachable as one on page 3, and two documents disagreeing is a lookup, not luck. Search is hybrid (BM25 for exact figures and names, dense vectors for paraphrase), the model only ever sees whole pages with fixed `doc:page` handles so citations are exact, and a separate verifier (MiniCheck), plus a check that every figure appears on the cited page, decides ✓ or ?, not the model that wrote the claim. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The difference from RAG is where completeness comes from. RAG decides at question time which few chunks exist; Veritas reads every page once, ahead of time, into rows that can be searched, counted and compared, so a figure on page 873 is as reachable as one on page 3, and two documents disagreeing is a lookup, not luck. Search is hybrid (BM25 for exact figures and names, dense vectors for paraphrase), the model only ever sees page passages under fixed `doc:page` handles so citations are exact, and a separate verifier (MiniCheck), plus a check that every figure appears on the cited page, decides ✓ or ?, not the model that wrote the claim. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Command line
 
@@ -137,7 +137,7 @@ Settings live in `veritas.toml` (written by setup; every key has a default): dea
 
 - The 4B model is the ceiling: most wrong answers come from misreading a dense table or doing the wrong arithmetic on the right page, not from missing the page. A bigger model is one config line away and needs a bigger GPU.
 - The table pass was built on US financial statements; on other layouts (bilingual Indian budget tables, for example) its fact labels are rough, though answers are still read from the page.
-- On a CPU-only machine answers take tens of seconds, and embedding runs at about 1.5 pages a second, so a 1,000-page set takes about 12 minutes before questions work.
+- A new set takes time before its first question: about 13 minutes per 1,000 digital pages (the embedder runs on the CPU while the model holds the GPU) plus about 14 scanned pages a minute for OCR; 1,816 pages with 336 scans took 45 minutes. The ledger and summary then fill in over the next hours, in the background. On a CPU-only machine answers take tens of seconds.
 - ✓ means a verifier model, or the figure check, found the claim on its pages; it is evidence, not proof. The verifier is strict, so some correct claims stay `?`, and a ✓ can occasionally be wrong (a figure that sits on the right row for the wrong reason).
 
 Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Models: Qwen3.5-4B (Apache-2.0), MiniCheck-DeBERTa-v3-Large (MIT), BGE-M3 (MIT).

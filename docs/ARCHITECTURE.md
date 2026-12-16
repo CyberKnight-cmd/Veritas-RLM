@@ -107,7 +107,7 @@ If the model emits an invalid tool call, or none at all, the runtime runs the **
 | D3 | `sub_llm_batch` takes `page_id`s only | Fixed page text means llama-server prompt-cache hits on repeat pages, and citations stay exact | — |
 | D4 | One LLM (Qwen3.5-4B Q4_K_M) for every role | 6 GB VRAM; swapping models costs more time than it saves | We get more VRAM; every model is a config value ([MODELS.md](MODELS.md)) |
 | D8 | Adding documents is split in two: searchable first, ledger and summary in the background | Nobody should wait an hour of LLM extraction to ask the first question | — |
-| D9 | One workspace per document set, rebuilt whole | Rebuilding 1,000 pages takes about a minute; incremental index surgery is not worth its bugs at this size | Workspaces grow past ~20k pages → cache embeddings by page hash |
+| D9 | One workspace per document set; its search index is rebuilt whole when pages change, reused (hard links) when only the ledger does | Correct by construction; re-adding an unchanged set or finishing the ledger costs seconds | Embedding (~13 min per 1,000 pages on CPU) becomes the wait users notice → cache vectors by page hash, or embed on the GPU between questions |
 | D5 | No CacheBlend/LMCache | KV store for 1,000 pages ≫ VRAM; fragile; llama-server prompt cache covers repeated prefixes | We move to a large GPU |
 | D6 | Python only offline (ingest/ledger), behind file contracts | Docling has no Rust equivalent; offline time is not measured per query | Ingest time becomes the bottleneck → port the router and text path to `pdfium-render` first |
 | D7 | Verifier inside the Rust runtime via `ort` | On the query path; one binary | ONNX export blocks (see SRS §9) |
