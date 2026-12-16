@@ -13,8 +13,9 @@ facts, the ones most relevant to the instruction, each as one short sentence wit
 Name the company, the period and the line item, and keep exact numbers, units, dates and qualifiers (unless, \
 except, notwithstanding, subject to). If nothing is relevant, return an empty list.";
 
-pub const SYNTHESIS: &str = "Answer the question using only the facts and page excerpts given; compute ratios or \
-changes from the figures when the question asks for them. Write one JSON object per line and \
+pub const SYNTHESIS: &str = "Answer the question using only the facts and page excerpts given. Never do arithmetic \
+yourself: write every calculation as {= expression} using the figures as numbers, e.g. {= 4200 - 3800} or \
+{= 6560 / 8213 * 100}, and it will be computed exactly. Write one JSON object per line and \
 nothing else: {\"text\": \"<one atomic claim>\", \"page_ids\": [\"<page_id>\"]}. Cite only page_ids that appear \
 next to the facts you used. Keep exact numbers, units, dates and qualifiers. Mention any disagreement between \
 documents as its own claim citing both pages.";

@@ -1198,6 +1198,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "evalexpr"
+version = "14.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29260bf8607ccb1de1c42ceecca968ea467a6f43e06e61c2759b4b80c580f3c9"
+
+[[package]]
 name = "eventsource-stream"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3196,6 +3202,7 @@ dependencies = [
  "anyhow",
  "async-openai",
  "engine",
+ "evalexpr",
  "futures",
  "half",
  "ort",

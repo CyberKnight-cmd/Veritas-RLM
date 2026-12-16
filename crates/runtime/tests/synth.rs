@@ -45,3 +45,24 @@ async fn synthesis_stops_at_t_cut() {
     assert!(claims.is_empty());
     assert!(t.elapsed() < Duration::from_millis(500));
 }
+
+#[tokio::test]
+async fn synthesis_computes_inline_arithmetic() {
+    // v3 eval: the 4B model found the right figures but computed 4,200 - 3,800 = 750.
+    let s = mock_llm(vec![stream(&[
+        "{\"text\": \"The facility rose by {= 4200 - 3800} million; payout ratio {= 6560 / 8213 * 100}%.\", \"page_ids\": [\"acme-ar-2023:p3\"]}\n",
+        "{\"text\": \"Broken {= 4200 / } stays unverifiable.\", \"page_ids\": [\"acme-ar-2023:p3\"]}\n",
+    ])])
+    .await;
+    let b = Budget::new(Instant::now(), Duration::from_secs(20), &BudgetCfg::default());
+    let claims = synthesize(&LlmClient::new(&s.uri()), "q", &facts(), &b, 45.0, |_| {}).await;
+    assert_eq!(claims[0].text, "The facility rose by 400 million; payout ratio 79.87%.");
+    assert_eq!(claims.len(), 1, "a claim whose arithmetic does not parse is dropped, not shown with a raw formula");
+}
+
+#[test]
+fn compute_inline_rounds_to_two_places() {
+    assert_eq!(runtime::synth::compute_inline("{= 10 / 3} and {= 2 * 3}").as_deref(), Some("3.33 and 6"));
+    assert_eq!(runtime::synth::compute_inline("no math").as_deref(), Some("no math"));
+    assert_eq!(runtime::synth::compute_inline("{= 1 / 0}"), None);
+}

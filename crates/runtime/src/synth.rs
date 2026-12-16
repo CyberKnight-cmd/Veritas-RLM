@@ -9,10 +9,37 @@ use std::collections::HashSet;
 
 const MAX_TOKENS: f32 = 400.0;
 
+/// Replaces each `{= expr}` with its exact value (≤ 2 decimals): the model picks the figures, code does the arithmetic.
+/// None when an expression does not evaluate to a finite number.
+pub fn compute_inline(text: &str) -> Option<String> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static NUM: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r"\{=\s*([^}]*)\}").expect("static regex"));
+    let num = NUM.get_or_init(|| regex::Regex::new(r"\d+(\.\d+)?").expect("static regex"));
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for m in re.captures_iter(text) {
+        let whole = m.get(0)?;
+        // Every literal as a float, so 10 / 3 is not integer division.
+        let raw = m[1].replace(',', "");
+        let expr = num.replace_all(&raw, |c: &regex::Captures| {
+            if c.get(1).is_some() { c[0].to_string() } else { format!("{}.0", &c[0]) }
+        });
+        let v = evalexpr::eval_number(&expr).ok().filter(|v| v.is_finite())?;
+        let r = (v * 100.0).round() / 100.0;
+        out.push_str(&text[last..whole.start()]);
+        out.push_str(&if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") });
+        last = whole.end();
+    }
+    out.push_str(&text[last..]);
+    Some(out)
+}
+
 fn parse(line: &str, allowed: &HashSet<&str>) -> Option<Claim> {
     let c: Claim = serde_json::from_str(line.trim()).ok()?;
     let ok = !c.text.trim().is_empty() && !c.page_ids.is_empty() && c.page_ids.iter().all(|p| allowed.contains(p.as_str()));
-    ok.then(|| Claim::new(c.text, c.page_ids))
+    ok.then_some(())?;
+    Some(Claim::new(compute_inline(&c.text)?, c.page_ids))
 }
 
 pub async fn synthesize(
