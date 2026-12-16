@@ -44,3 +44,12 @@ def test_baseline_shrinks_context_after_a_400(monkeypatch):
     monkeypatch.setattr(ev, "chat", chat)
     r = ev.run_baseline("http://api", "http://llm", "q?")
     assert r["answer"] == "ok" and len(sizes) == 2 and sizes[1] < sizes[0]
+
+
+def test_summary_counts_verified_claims():
+    from demo.eval import summarise
+    v = {"correct": True, "cite_hit": True, "retr_hit": True, "wall_ms": 9000, "status": "complete",
+         "verdicts": ["verified", "unverified", "verified"], "timings_ms": {"plan": 3000}}
+    b = {"correct": False, "cite_hit": False, "retr_hit": False, "wall_ms": 3000}
+    s = summarise([{"veritas": v, "baseline": b}])
+    assert s["veritas"]["claims"] == 3 and s["veritas"]["claims_verified"] == 2

@@ -136,6 +136,21 @@ impl FactsIndex {
         Ok(Some(serde_json::from_str(d.get_first(self.f.json).and_then(|v| v.as_str()).unwrap_or("{}"))?))
     }
 
+    pub fn len(&self) -> u64 {
+        self.reader.searcher().num_docs()
+    }
+
+    /// Every contradicting pair once, as (smaller fact_id, larger fact_id).
+    pub fn conflict_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = self
+            .conflicts
+            .iter()
+            .flat_map(|(a, bs)| bs.iter().filter(move |b| a < *b).map(move |b| (a.clone(), b.clone())))
+            .collect();
+        pairs.sort();
+        pairs
+    }
+
     /// Facts that contradict `fact_id`.
     pub fn conflicts_of(&self, fact_id: &str) -> Result<Vec<Fact>> {
         let ids = self.conflicts.get(fact_id).map(Vec::as_slice).unwrap_or_default();

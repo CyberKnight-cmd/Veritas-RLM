@@ -1,4 +1,5 @@
-//! `veritas serve`: POST /ask (SSE), GET /page/{page_id}, GET /search, GET /health (contracts/README.md).
+//! `veritas serve`: POST /ask (SSE), GET /page/{page_id}, GET /search, GET /health (contracts/README.md),
+//! plus the demo: GET / (UI), /stats, /contradictions, /pdf/{doc_id}, /eval.
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -10,17 +11,35 @@ use runtime::ask::{ask, Ctx};
 use serde::Deserialize;
 use serde_json::json;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
 
+/// Where the demo finds source PDFs (`pages.source_path` is relative to `corpus`) and eval outputs.
+#[derive(Debug, Clone)]
+pub struct Dirs {
+    pub corpus: PathBuf,
+    pub eval: PathBuf,
+}
+
+impl Default for Dirs {
+    fn default() -> Self {
+        Dirs { corpus: "data/corpus".into(), eval: "data/eval".into() }
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     ctx: Arc<Ctx>,
     default_deadline_ms: u64,
+    dirs: Arc<Dirs>,
+    stats: Arc<OnceLock<engine::CorpusStats>>,
 }
+
+const INDEX_HTML: &str = include_str!("../../../demo/web/index.html");
 
 #[derive(Deserialize)]
 struct AskReq {
@@ -28,13 +47,18 @@ struct AskReq {
     deadline_ms: Option<u64>,
 }
 
-pub fn app(ctx: Arc<Ctx>, default_deadline_ms: u64) -> Router {
+pub fn app(ctx: Arc<Ctx>, default_deadline_ms: u64, dirs: Dirs) -> Router {
     Router::new()
+        .route("/", get(|| async { axum::response::Html(INDEX_HTML) }))
+        .route("/stats", get(stats_handler))
+        .route("/contradictions", get(contradictions_handler))
+        .route("/pdf/{doc_id}", get(pdf_handler))
+        .route("/eval", get(eval_handler))
         .route("/ask", post(ask_handler))
         .route("/page/{page_id}", get(page_handler))
         .route("/health", get(health_handler))
         .route("/search", get(search_handler))
-        .with_state(AppState { ctx, default_deadline_ms })
+        .with_state(AppState { ctx, default_deadline_ms, dirs: Arc::new(dirs), stats: Arc::new(OnceLock::new()) })
 }
 
 async fn ask_handler(State(s): State<AppState>, Json(req): Json<AskReq>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
@@ -84,4 +108,46 @@ async fn search_handler(State(s): State<AppState>, Query(req): Query<SearchReq>)
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+async fn stats_handler(State(s): State<AppState>) -> Json<engine::CorpusStats> {
+    if let Some(st) = s.stats.get() {
+        return Json(st.clone());
+    }
+    let engine = s.ctx.engine.clone();
+    let st = tokio::task::spawn_blocking(move || engine.stats()).await.unwrap_or(engine::CorpusStats { pages: 0, docs: 0, scanned: 0, facts: 0, conflicts: 0 });
+    Json(s.stats.get_or_init(|| st).clone())
+}
+
+async fn contradictions_handler(State(s): State<AppState>) -> Response {
+    match s.ctx.engine.all_conflicts() {
+        Ok(pairs) => Json(pairs.into_iter().map(|(a, b)| json!({"a": a, "b": b})).collect::<Vec<_>>()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// The source PDF of a known doc_id; the browser's viewer opens `#page=N`.
+async fn pdf_handler(State(s): State<AppState>, Path(doc_id): Path<String>) -> Response {
+    let store = s.ctx.engine.store();
+    let prefix = format!("{doc_id}:p");
+    let Some(page) = store.page_ids().iter().find(|id| id.starts_with(&prefix)).and_then(|id| store.get(id)) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if page.source_path.split(['/', '\\']).any(|c| c == "..") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match tokio::fs::read(s.dirs.corpus.join(&page.source_path)).await {
+        Ok(bytes) => ([(axum::http::header::CONTENT_TYPE, "application/pdf")], bytes).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Measured results for the "ours vs baseline" tab: summary, per-question rows, retrieval recall.
+async fn eval_handler(State(s): State<AppState>) -> Json<serde_json::Value> {
+    let dir = &s.dirs.eval;
+    let read_json = |name: &str| std::fs::read(dir.join(name)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(dir.join("results.jsonl"))
+        .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+        .unwrap_or_default();
+    Json(json!({"summary": read_json("results.summary.json"), "retrieval": read_json("retrieval.json"), "rows": rows}))
 }

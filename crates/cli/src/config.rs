@@ -13,6 +13,9 @@ pub struct Config {
     pub index_dir: PathBuf,
     pub minicheck_dir: PathBuf,
     pub embed_cache_dir: PathBuf,
+    /// Source PDFs for the demo's page viewer (`pages.source_path` is relative to it).
+    pub corpus_dir: PathBuf,
+    pub eval_dir: PathBuf,
 }
 
 impl Default for Config {
@@ -25,6 +28,8 @@ impl Default for Config {
             index_dir: "data/index".into(),
             minicheck_dir: "models/minicheck".into(),
             embed_cache_dir: "models/fastembed".into(),
+            corpus_dir: "data/corpus".into(),
+            eval_dir: "data/eval".into(),
         }
     }
 }

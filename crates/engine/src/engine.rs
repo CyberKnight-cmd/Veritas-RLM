@@ -16,6 +16,16 @@ const DENSE_WEIGHT: f32 = 3.0;
 const FUSE_DEPTH: usize = 100;
 const SNIPPET_RADIUS: usize = 100;
 
+/// What the demo's corpus panel shows.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct CorpusStats {
+    pub pages: usize,
+    pub docs: usize,
+    pub scanned: usize,
+    pub facts: u64,
+    pub conflicts: usize,
+}
+
 pub struct BuildStats {
     pub pages: usize,
     pub facts: usize,
@@ -130,6 +140,25 @@ impl Engine {
     /// Ledger-first facts for a raw question (see `FactsIndex::search`); empty without a ledger.
     pub fn ledger_search(&self, question: &str, limit: usize) -> Result<Vec<Fact>> {
         self.facts.as_ref().map_or(Ok(Vec::new()), |f| f.search(question, limit))
+    }
+
+    /// Reads every page once (about 0.1 s per 10k pages); callers cache it.
+    pub fn stats(&self) -> CorpusStats {
+        let ids = self.store.page_ids();
+        let docs: std::collections::HashSet<&str> = ids.iter().map(|id| crate::lexical::doc_of(id)).collect();
+        CorpusStats {
+            pages: ids.len(),
+            docs: docs.len(),
+            scanned: self.store.iter().filter(|p| p.route == crate::types::Route::Scanned).count(),
+            facts: self.facts.as_ref().map_or(0, FactsIndex::len),
+            conflicts: self.facts.as_ref().map_or(0, |f| f.conflict_pairs().len()),
+        }
+    }
+
+    /// Every ledger contradiction as (fact, conflicting fact).
+    pub fn all_conflicts(&self) -> Result<Vec<(Fact, Fact)>> {
+        let Some(ix) = &self.facts else { return Ok(Vec::new()) };
+        ix.conflict_pairs().into_iter().filter_map(|(a, b)| Some(Ok((ix.get(&a).transpose()?.ok()?, ix.get(&b).transpose()?.ok()?)))).collect()
     }
 
     /// Cross-document contradictions touching these ledger rows, as (row, conflicting row), each pair once.

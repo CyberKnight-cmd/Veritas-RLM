@@ -159,7 +159,7 @@ def summarise(rows: list[dict]) -> dict:
     out["veritas"]["errors"] = sum(x["status"] == "error" for x in v)
     claims = [vd for x in v for vd in x["verdicts"]]
     out["veritas"]["claims"] = len(claims)
-    out["veritas"]["claims_supported"] = sum(vd == "supported" for vd in claims)
+    out["veritas"]["claims_verified"] = sum(vd == "verified" for vd in claims)
     for stage in ("engine", "plan", "sub_llm", "synthesis", "verify"):
         xs = [x["timings_ms"].get(stage, 0) for x in v if x["timings_ms"]]
         out["veritas"][f"{stage}_p50_ms"] = statistics.median(xs) if xs else 0
