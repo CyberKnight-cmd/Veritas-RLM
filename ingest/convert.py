@@ -31,14 +31,20 @@ def _clean(text: str) -> str:
     return re.sub(r"[ \t]+\n", "\n", text).strip()
 
 
+_gpu_failed = False  # per worker process: after one GPU failure, stay on CPU
+
+
 def ocr_pages(pdf: Path, page_nos: list[int]) -> dict[int, str]:
     """Docling OCR for the given 1-based pages; returns page_no -> text. GPU when it has room, else CPU."""
-    try:
-        return _ocr_pages(pdf, page_nos, "auto")
-    except Exception as e:  # torch raises a RuntimeError subclass naming the CUDA OOM
-        if "out of memory" not in str(e):
-            raise
-        return _ocr_pages(pdf, page_nos, "cpu")
+    global _gpu_failed
+    if not _gpu_failed:
+        try:
+            return _ocr_pages(pdf, page_nos, "auto")
+        except Exception as e:  # any GPU trouble (out of memory, busy, driver) is worth a CPU retry; other errors are real
+            if "out of memory" not in str(e) and "cuda" not in str(e).lower():
+                raise
+            _gpu_failed = True
+    return _ocr_pages(pdf, page_nos, "cpu")
 
 
 @functools.cache

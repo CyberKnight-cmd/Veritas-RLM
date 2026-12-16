@@ -103,3 +103,20 @@ def test_scanned_pages_of_one_file_are_ocrd_in_chunks_across_workers(pdfs, tmp_p
     assert all("30 days" in x["text"] for x in recs), [x["text"] for x in recs]
     assert re.search(r"^ocr scan\.pdf: 3/3 scanned pages$", r.stderr, re.M), r.stderr
     assert re.search(r"^\[1/1\] scan\.pdf: 3 pages \(3 scanned\)$", r.stderr, re.M)
+
+
+def test_ocr_falls_back_to_cpu_on_any_gpu_error(monkeypatch, tmp_path):
+    from ingest import convert
+    tried = []
+
+    def fake(pdf, pages, device):
+        tried.append(device)
+        if device != "cpu":
+            raise RuntimeError("CUDA error: CUDA-capable device(s) is/are busy or unavailable")
+        return {p: "text" for p in pages}
+
+    monkeypatch.setattr(convert, "_ocr_pages", fake)
+    monkeypatch.setattr(convert, "_gpu_failed", False)
+    assert convert.ocr_pages(tmp_path / "x.pdf", [1, 2]) == {1: "text", 2: "text"}
+    assert convert.ocr_pages(tmp_path / "x.pdf", [3]) == {3: "text"}
+    assert tried == ["auto", "cpu", "cpu"], "after one GPU failure the worker stays on CPU"
