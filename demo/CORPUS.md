@@ -99,3 +99,27 @@
 | Walmart | 10K 2018 | 304 | 4 | [link](https://d18rn0p25nwr6d.cloudfront.net/CIK-0000104169/a25e7acb-aa07-49f3-8c0c-0c69e5a8d372.pdf) |
 | Walmart | 10K 2019 | 155 | 29 | [link](https://d18rn0p25nwr6d.cloudfront.net/CIK-0000104169/b23b2787-eb44-4e0b-82bd-fca01f140a3e.pdf) |
 | Walmart | 10K 2020 | 170 | 3 | [link](https://d18rn0p25nwr6d.cloudfront.net/CIK-0000104169/af5415d9-0e07-4ba1-a6cc-bb3058a7f4e8.pdf) |
+
+## Second corpus: India public finance (unseen test set)
+
+A set the system was never tuned on, mixing modern digital documents with photocopied ones from the 1950s-80s.
+`scripts/get-sample.sh` downloads it into `data/testset/india-finance/`; `demo/india-finance.tsv` holds the
+hand-checked questions (`demo/check.py`).
+
+| Document | Source | Pages | Scanned |
+|---|---|---:|---:|
+| Budget Speech 2026-27 | indiabudget.gov.in | 65 | 2 |
+| Budget at a Glance 2026-27 | indiabudget.gov.in | 25 | 1 |
+| Receipt Budget 2026-27 | indiabudget.gov.in | 104 | 3 |
+| Expenditure Budget 2026-27 | indiabudget.gov.in | 349 | 2 |
+| Memorandum explaining the Finance Bill 2026 | indiabudget.gov.in | 100 | 3 |
+| Economic Survey 2025-26 | indiabudget.gov.in | 740 | 15 |
+| RBI Report on Currency and Finance 1958-59 | Internet Archive (Digital Library of India) | 298 | 298 |
+| Administrative Reforms Commission: Report on the RBI | Internet Archive | 50 | 10 |
+| Estimates Committee, 47th Report (1987) | Internet Archive (Lok Sabha digital library) | 42 | 2 |
+| Committee report, 36th Report (1975) | Internet Archive (Lok Sabha digital library) | 43 | 0 |
+| **Total** | | **1,816** | **336** |
+
+"Scanned" counts pages with no usable text layer (under 50 characters), which veritas OCRs. Several archive
+scans carry an old OCR layer and count as digital. The bilingual budget documents use a legacy Hindi font
+encoding, so their Hindi text extracts as noise; the English text is clean.
