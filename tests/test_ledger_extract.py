@@ -101,3 +101,16 @@ def test_output_is_compact():
     assert facts["maxItems"] == 4
     assert facts["items"]["properties"]["quote"]["maxLength"] == 100
     assert facts["items"]["properties"]["qualifier_text"]["maxLength"] == 100
+
+
+def test_table_rows_with_a_guessed_year_are_left_to_the_table_pass():
+    page = dict(PAGE, text="Fiscal Deficit 1574431 1568936 1558492 1695768\n"
+                           "In Revised Estimates (RE) 2025-26, the total expenditure is estimated at 4964842 crore.\n"
+                           "For 1958-59, production of foodgrains is placed at 73 million tons.")
+    row = dict(GOOD, kind="number", metric="Fiscal Deficit", value="1574431", period="2025-26", qualifier="none", qualifier_text=None,
+               quote="Fiscal Deficit 1574431 1568936 1558492 1695768")
+    prose = dict(row, metric="total expenditure", value="4964842", period="2025-26",
+                 quote="In Revised Estimates (RE) 2025-26, the total expenditure is estimated at 4964842 crore")
+    no_year = dict(row, metric="foodgrains", value="73 million tons", period="1958-59", quote="production of foodgrains is placed at 73 million tons")
+    got = [f["metric"] for f in extract.page_facts(page, lambda _m: reply(row, prose, no_year))]
+    assert got == ["total expenditure", "foodgrains"], "a multi-number row gives no evidence for which column the year is"

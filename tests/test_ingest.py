@@ -87,3 +87,19 @@ def test_scanned_page_gets_ocr_text(pdfs, tmp_path):
     recs = convert_pdf(pdfs.scanned("Levy.pdf", 1), "levy", tmp_path)
     assert recs[0]["route"] == "scanned"
     assert "30 days" in recs[0]["text"]
+
+
+def test_scanned_pages_of_one_file_are_ocrd_in_chunks_across_workers(pdfs, tmp_path):
+    pytest.importorskip("docling")
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    pdfs.scanned("corpus/scan.pdf", 3)
+    out = tmp_path / "pages.jsonl"
+    r = subprocess.run([sys.executable, "-m", "ingest", "--corpus", str(corpus), "--out", str(out), "--workers", "2", "--ocr-chunk", "1"],
+                       capture_output=True, text=True, cwd=Path(__file__).parents[1])
+    assert r.returncode == 0, r.stderr
+    recs = [json.loads(l) for l in out.open()]
+    assert [x["page_no"] for x in recs] == [1, 2, 3]
+    assert all("30 days" in x["text"] for x in recs), [x["text"] for x in recs]
+    assert re.search(r"^ocr scan\.pdf: 3/3 scanned pages$", r.stderr, re.M), r.stderr
+    assert re.search(r"^\[1/1\] scan\.pdf: 3 pages \(3 scanned\)$", r.stderr, re.M)

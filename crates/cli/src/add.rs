@@ -215,6 +215,8 @@ pub fn run(ws: &Path, sources: &[PathBuf], mut note: impl FnMut(Note)) -> Result
                 report.scanned += sc.trim_end_matches(" scanned)").parse::<usize>().unwrap_or(0);
             }
             note(say(Stage::Read, msg, Some(k as f32 / n as f32)));
+        } else if let Some(ocr) = line.strip_prefix("ocr ") {
+            note(say(Stage::Read, format!("OCR {ocr}"), None));
         } else if let Some(skip) = line.strip_prefix("skip ") {
             report.skipped.push(skip.to_string());
             note(say(Stage::Read, format!("could not read {skip}"), None));

@@ -66,6 +66,17 @@ def _messages(page: dict) -> list[dict]:
             {"role": "user", "content": f"Filing: {title}\nPage: {page['page_id']}\n\n{page['text'][:PAGE_CHARS]}"}]
 
 
+def guessed_column(period: str | None, quote: str) -> bool:
+    """A quote that is a row of several figures with none of the period's years: the year was guessed from a column."""
+    if not period:
+        return False
+    years = {m.group(0) for m in re.finditer(r"(?:19|20)\d\d", period)}
+    years |= {m.group(1)[:2] + m.group(2) for m in re.finditer(r"((?:19|20)\d\d)[-–/](\d\d)\b", period)}
+    if any(y in quote for y in years):
+        return False
+    return len(re.findall(r"\d[\d,]{2,}", quote)) >= 2
+
+
 def page_facts(page: dict, chat: Chat) -> list[dict] | None:
     """Facts for one page, or None when the model failed twice (invalid JSON or a transport error)."""
     entity, _ = doc_meta(page.get("doc_title") or page["doc_id"])
@@ -81,6 +92,8 @@ def page_facts(page: dict, chat: Chat) -> list[dict] | None:
     for r in raw:
         if not quote_ok(r.get("quote", ""), page["text"]):
             continue  # an invented quote means an unsupported fact
+        if guessed_column(r.get("period"), r["quote"]):
+            continue  # table rows belong to the table pass, which reads the column headers
         f = {
             "fact_id": f"{page['page_id']}:f{FACT_OFFSET + len(out) + 1}",
             "page_id": page["page_id"],

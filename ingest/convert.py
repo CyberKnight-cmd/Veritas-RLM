@@ -3,6 +3,7 @@
 Digital pages take the pdfium text layer directly; scanned pages go through Docling OCR.
 shortcut: digital tables stay inline in `text` (tables_md empty); run a Docling table pass if the ledger needs structure.
 """
+import functools
 import hashlib
 import re
 import time
@@ -40,14 +41,20 @@ def ocr_pages(pdf: Path, page_nos: list[int]) -> dict[int, str]:
         return _ocr_pages(pdf, page_nos, "cpu")
 
 
-def _ocr_pages(pdf: Path, page_nos: list[int], device: str) -> dict[int, str]:
+@functools.cache
+def _converter(device: str):
+    """One Docling converter per worker process: loading its models costs seconds, so do it once."""
     from docling.datamodel.accelerator_options import AcceleratorOptions
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import PdfPipelineOptions
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
     opts = PdfPipelineOptions(do_ocr=True, do_table_structure=False, accelerator_options=AcceleratorOptions(device=device))
-    conv = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
+    return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
+
+
+def _ocr_pages(pdf: Path, page_nos: list[int], device: str) -> dict[int, str]:
+    conv = _converter(device)
     out: dict[int, list[str]] = {}
     for n in page_nos:
         doc = conv.convert(pdf, page_range=(n, n)).document
@@ -57,13 +64,20 @@ def _ocr_pages(pdf: Path, page_nos: list[int], device: str) -> dict[int, str]:
     return {n: "\n".join(t) for n, t in out.items()}
 
 
-def convert_pdf(pdf: Path, doc_id: str, corpus_root: Path, ocr: bool = True, min_chars: int = 50) -> list[dict]:
+def scanned_pages(pdf: Path, min_chars: int = 50) -> list[int]:
+    """1-based numbers of the pages that need OCR."""
+    return [i + 1 for i, t in enumerate(page_texts(pdf)) if route_of(t, min_chars) == "scanned"]
+
+
+def convert_pdf(pdf: Path, doc_id: str, corpus_root: Path, ocr: bool = True, min_chars: int = 50,
+                ocr_texts: dict[int, str] | None = None) -> list[dict]:
+    """`ocr_texts`, when given, is OCR already done for the scanned pages (in chunks, by the caller)."""
     t0 = time.perf_counter()
     texts = page_texts(pdf)
     routes = [route_of(t, min_chars) for t in texts]
     scanned = [i + 1 for i, r in enumerate(routes) if r == "scanned"]
     if ocr and scanned:
-        for n, t in ocr_pages(pdf, scanned).items():
+        for n, t in (ocr_pages(pdf, scanned) if ocr_texts is None else ocr_texts).items():
             texts[n - 1] = t
     per_page = int((time.perf_counter() - t0) * 1000 / max(len(texts), 1))
     digest = sha256(pdf)
