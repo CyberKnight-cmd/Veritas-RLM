@@ -49,6 +49,8 @@ impl Embedder {
     }
 }
 
+const PROGRESS_CHUNK: usize = 256;
+
 fn options() -> IndexOptions {
     IndexOptions { dimensions: DIMS, metric: MetricKind::Cos, quantization: ScalarKind::F16, ..Default::default() }
 }
@@ -59,7 +61,7 @@ pub struct Dense {
 }
 
 impl Dense {
-    pub fn build(pages: &[Page], emb: &Embedder, dir: &Path) -> Result<()> {
+    pub fn build(pages: &[Page], emb: &Embedder, dir: &Path, on: &mut dyn FnMut(usize, usize)) -> Result<()> {
         std::fs::create_dir_all(dir)?;
         let texts: Vec<String> = pages.iter().map(|p| p.body().chars().take(MAX_CHARS).collect()).collect();
         // Embed in length order so each batch pads to a similar length, then restore page order.
@@ -67,8 +69,12 @@ impl Dense {
         order.sort_by_key(|&i| texts[i].len());
         let sorted: Vec<String> = order.iter().map(|&i| texts[i].clone()).collect();
         let mut vecs = vec![Vec::new(); texts.len()];
-        for (v, &i) in emb.embed(&sorted)?.into_iter().zip(&order) {
-            vecs[i] = v;
+        // Chunks only for progress; each is still embedded in length-sorted batches.
+        for (k, (chunk, idx)) in sorted.chunks(PROGRESS_CHUNK).zip(order.chunks(PROGRESS_CHUNK)).enumerate() {
+            for (v, &i) in emb.embed(chunk)?.into_iter().zip(idx) {
+                vecs[i] = v;
+            }
+            on((k * PROGRESS_CHUNK + chunk.len()).min(texts.len()), texts.len());
         }
         let index = Index::new(&options())?;
         index.reserve(vecs.len())?;

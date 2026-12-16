@@ -151,17 +151,19 @@ pub enum Stage {
     Read,
     Facts,
     Index,
+    FirstSummary,
     Narrative,
     Summary,
 }
 
-pub const STAGES: [(Stage, &str); 6] = [
+pub const STAGES: [(Stage, &str); 7] = [
     (Stage::Copy, "Copy PDFs"),
     (Stage::Read, "Read pages (OCR for scans)"),
     (Stage::Facts, "Table facts + contradictions"),
     (Stage::Index, "Build search index"),
+    (Stage::FirstSummary, "First summary (table facts)"),
     (Stage::Narrative, "Narrative facts (background)"),
-    (Stage::Summary, "Summary (background)"),
+    (Stage::Summary, "Full summary (background)"),
 ];
 
 #[derive(Debug, Clone)]
@@ -247,7 +249,9 @@ fn ledger_and_index(ws: &Path, stage: Stage, note: &mut impl FnMut(Note)) -> Res
         }
     }
     if stage == Stage::Facts || !index.exists() {
-        engine::Engine::build(&ws.join("pages.jsonl"), Some(&facts), &fresh)?;
+        engine::Engine::build_with(&ws.join("pages.jsonl"), Some(&facts), &fresh, &mut |done, total| {
+            note(Note { stage: index_stage, text: format!("embedding pages {done}/{total}"), frac: Some(done as f32 / total.max(1) as f32) });
+        })?;
     } else {
         // Pages are unchanged after enrichment: reuse the embedded index and rebuild only the ledger part.
         link_tree(&index, &fresh, "facts")?;
@@ -299,6 +303,26 @@ pub fn enrich(ws: &Path, llm_url: &str, slots: usize, mut note: impl FnMut(Note)
     let mut out = Enriched::default();
     let pages = ws.join("pages.jsonl");
     let workers = slots.saturating_sub(2).max(1).to_string();
+    let veritas = std::env::current_exe()?;
+    let summarise = |note: &mut dyn FnMut(Note), stage: Stage| -> Result<String> {
+        note(Note { stage, text: "summarising each document, then checking every point against its pages".into(), frac: None });
+        let mut last = String::new();
+        python(
+            &["-m", "ledger", "summarise", "--facts", &s(&ws.join("facts.jsonl")), "--contradictions", &s(&ws.join("contradictions.jsonl")), "--pages", &s(&pages),
+              "--index", &s(&ws.join("index")), "--out", &s(&ws.join("summary.json")), "--workers", &workers, "--llm", llm_url, "--veritas", &s(&veritas)],
+            |line| {
+                if line.contains(" bullets (") {
+                    last = line.to_string();
+                }
+            },
+        )?;
+        note(Note { stage, text: last.clone(), frac: Some(1.0) });
+        Ok(last)
+    };
+    // A first summary from the table facts alone, minutes before the narrative pass is done.
+    if std::fs::metadata(ws.join("facts.tables.jsonl")).is_ok_and(|m| m.len() > 0) && !ws.join("summary.json").exists() {
+        summarise(&mut note, Stage::FirstSummary)?;
+    }
     note(Note { stage: Stage::Narrative, text: "reading prose and scanned pages".into(), frac: Some(0.0) });
     python(&["-m", "ledger", "extract", "--pages", &s(&pages), "--out", &s(&ws.join("facts.llm.jsonl")), "--failed", &s(&ws.join("facts.llm.failed")), "--workers", &workers, "--llm", llm_url], |line| {
         if let Some((k, n, msg)) = ingest_progress(line) {
@@ -307,18 +331,7 @@ pub fn enrich(ws: &Path, llm_url: &str, slots: usize, mut note: impl FnMut(Note)
         }
     })?;
     out.facts = ledger_and_index(ws, Stage::Narrative, &mut note)?;
-    note(Note { stage: Stage::Summary, text: "summarising each document, then checking every point against its pages".into(), frac: None });
-    let veritas = std::env::current_exe()?;
-    python(
-        &["-m", "ledger", "summarise", "--facts", &s(&ws.join("facts.jsonl")), "--contradictions", &s(&ws.join("contradictions.jsonl")), "--pages", &s(&pages),
-          "--index", &s(&ws.join("index")), "--out", &s(&ws.join("summary.json")), "--workers", &workers, "--llm", llm_url, "--veritas", &s(&veritas)],
-        |line| {
-            if line.contains(" bullets (") {
-                out.summary = line.to_string();
-            }
-        },
-    )?;
-    note(Note { stage: Stage::Summary, text: out.summary.clone(), frac: Some(1.0) });
+    out.summary = summarise(&mut note, Stage::Summary)?;
     out.secs = t.elapsed().as_secs_f32();
     Ok(out)
 }

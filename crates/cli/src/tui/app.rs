@@ -348,6 +348,9 @@ impl App {
         let e = match m {
             Msg::Rt(e) => e,
             Msg::Add(n) => {
+                if matches!(n.stage, add::Stage::FirstSummary | add::Stage::Summary) && n.frac == Some(1.0) {
+                    self.summary = load_summary(&self.summary_path);
+                }
                 if let Some(j) = &mut self.job {
                     (j.stage, j.frac, j.line) = (n.stage, n.frac, n.text);
                 }
@@ -494,7 +497,7 @@ impl App {
     }
 
     fn search_ledger(&mut self) {
-        self.facts = if self.query.trim().is_empty() { Vec::new() } else { self.ctx.engine.ledger_search(&self.query, 200).unwrap_or_default() };
+        self.facts = if self.query.trim().is_empty() { Vec::new() } else { self.ctx.engine.ledger_browse(&self.query, 200).unwrap_or_default() };
         self.fact_sel = 0;
     }
 
@@ -709,6 +712,8 @@ impl App {
                 self.input_mut().pop();
                 self.edited();
             }
+            // `/` is the "search" key; in a box that is already focused and empty it would only become part of the query.
+            KeyCode::Char('/') if self.input_mut().is_empty() => {}
             KeyCode::Char(c) if !ctrl => {
                 self.input_mut().push(c);
                 self.edited();

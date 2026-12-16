@@ -52,7 +52,8 @@ impl Verifier {
         let (session, on_cpu) = match gpu {
             Ok(s) => (s, false),
             Err(e) => {
-                eprintln!("verifier: CUDA unavailable ({e}); using CPU");
+                // The full ort error is a page of text; the cause is nearly always llama-server holding the VRAM.
+                eprintln!("verifier: GPU busy, using CPU ({})", e.to_string().lines().next().unwrap_or_default().chars().take(80).collect::<String>());
                 (Session::builder(&env)?.commit_from_file(&model)?, true)
             }
         };

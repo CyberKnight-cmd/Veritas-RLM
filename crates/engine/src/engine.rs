@@ -47,16 +47,19 @@ fn embed_cache() -> PathBuf {
 
 impl Engine {
     pub fn build(pages: &Path, facts: Option<&Path>, out: &Path) -> Result<BuildStats> {
+        Self::build_with(pages, facts, out, &mut |_, _| {})
+    }
+
+    /// `build`, calling `on(pages embedded, total)` as the embedding (the slow part) goes.
+    pub fn build_with(pages: &Path, facts: Option<&Path>, out: &Path, on: &mut dyn FnMut(usize, usize)) -> Result<BuildStats> {
         let t = Instant::now();
         let pages: Vec<Page> = load_jsonl(pages)?;
         PageStore::build(&pages, out)?;
         Lexical::build(&pages, &out.join("tantivy"))?;
         // GPU when free (offline indexing); a busy GPU (llama-server up) fails allocation at session init, so use CPU.
-        let emb = Embedder::new(&embed_cache(), true).or_else(|e| {
-            eprintln!("index: GPU embedding unavailable ({e}); using CPU");
-            Embedder::new(&embed_cache(), false)
-        })?;
-        Dense::build(&pages, &emb, out)?;
+        // A GPU busy with llama-server fails here; the CPU is ~50 s per 1,000 pages, so fall back quietly.
+        let emb = Embedder::new(&embed_cache(), true).or_else(|_| Embedder::new(&embed_cache(), false))?;
+        Dense::build(&pages, &emb, out, on)?;
         let n_facts = facts.map(|p| Engine::build_facts(p, out)).transpose()?.unwrap_or(0);
         Ok(BuildStats { pages: pages.len(), facts: n_facts, secs: t.elapsed().as_secs_f32() })
     }
@@ -140,6 +143,14 @@ impl Engine {
     /// Ledger-first facts for a raw question (see `FactsIndex::search`); empty without a ledger.
     pub fn ledger_search(&self, question: &str, limit: usize) -> Result<Vec<Fact>> {
         self.facts.as_ref().map_or(Ok(Vec::new()), |f| f.search(question, limit))
+    }
+
+    /// What a person typing into the ledger wants: the entity-aware lookup when the query names an entity,
+    /// otherwise every fact whose metric or entity contains the words.
+    pub fn ledger_browse(&self, query: &str, limit: usize) -> Result<Vec<Fact>> {
+        let Some(f) = &self.facts else { return Ok(Vec::new()) };
+        let hits = f.search(query, limit)?;
+        if hits.is_empty() { f.browse(query, limit) } else { Ok(hits) }
     }
 
     /// Reads every page once (about 0.1 s per 10k pages); callers cache it.

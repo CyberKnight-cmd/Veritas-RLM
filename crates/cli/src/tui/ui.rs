@@ -449,8 +449,7 @@ fn ledger(f: &mut Frame, area: Rect, app: &mut App) {
     let mut st = TableState::default().with_selected((!app.facts.is_empty()).then_some(app.fact_sel));
     let block = if app.facts.is_empty() && app.query.is_empty() { panel("Facts", false).title_bottom(Line::raw(" every row is quoted from a page and links to it ").fg(MUTED)) } else { panel("Facts", app.mode == Mode::Normal) };
     f.render_stateful_widget(Table::new(rows, widths).header(header).block(block).row_highlight_style(Style::new().bg(SEL_BG)).highlight_symbol("▌"), tbl, &mut st);
-    let extra = app.facts.get(app.fact_sel).map_or(String::new(), |x| format!("{} · o PDF", format!("{:?}", x.kind).to_lowercase()));
-    viewer(f, right, &app.viewer, "Source", &extra, false);
+    viewer(f, right, &app.viewer, "Source", if app.facts.is_empty() { "" } else { "o PDF" }, false);
 }
 
 fn conflicts(f: &mut Frame, area: Rect, app: &mut App) {

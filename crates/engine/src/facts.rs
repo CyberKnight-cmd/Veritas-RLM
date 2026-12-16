@@ -199,6 +199,22 @@ impl FactsIndex {
             .collect()
     }
 
+    /// For people browsing the ledger: facts whose metric or entity contain every word typed, best match first.
+    pub fn browse(&self, query: &str, limit: usize) -> Result<Vec<Fact>> {
+        let mut qp = QueryParser::for_index(&self.index, vec![self.f.metric, self.f.entity]);
+        qp.set_conjunction_by_default();
+        let (q, _) = qp.parse_query_lenient(query);
+        let searcher = self.reader.searcher();
+        searcher
+            .search(&q, &TopDocs::with_limit(limit.max(1)).order_by_score())?
+            .into_iter()
+            .map(|(_, addr)| {
+                let d: TantivyDocument = searcher.doc(addr)?;
+                Ok(serde_json::from_str(d.get_first(self.f.json).and_then(|v| v.as_str()).unwrap_or("{}"))?)
+            })
+            .collect()
+    }
+
     pub fn lookup(&self, entity: Option<&str>, metric: Option<&str>, doc_filter: Option<&[DocId]>, limit: usize) -> Result<Vec<Fact>> {
         let mut must: Vec<(Occur, Box<dyn Query>)> = Vec::new();
         for (field, text) in [(self.f.entity, entity), (self.f.metric, metric)] {
