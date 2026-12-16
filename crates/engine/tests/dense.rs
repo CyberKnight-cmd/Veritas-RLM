@@ -6,7 +6,7 @@ use std::path::Path;
 fn paraphrase_finds_revenue_page() {
     let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let pages: Vec<Page> = load_jsonl(&root.join("contracts/fixtures/pages.jsonl")).unwrap();
-    let emb = Embedder::new(&root.join("models/fastembed")).unwrap();
+    let emb = Embedder::new(&root.join("models/fastembed"), false).unwrap();
     let dir = tempfile::tempdir().unwrap();
     Dense::build(&pages, &emb, dir.path()).unwrap();
     let dense = Dense::open(dir.path()).unwrap();

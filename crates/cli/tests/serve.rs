@@ -100,3 +100,14 @@ async fn first_event_under_300ms() {
     let (_, first) = ask_events(&url).await;
     assert!(first < Duration::from_millis(300), "{first:?}");
 }
+
+#[tokio::test]
+#[ignore = "needs BGE-M3"]
+async fn search_returns_dense_pages() {
+    let (url, _m) = serve().await;
+    let v: serde_json::Value = reqwest::get(format!("{url}/search?q=Acme%20FY2023%20revenue&k=2")).await.unwrap().json().await.unwrap();
+    let hits = v.as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(hits[0]["page_id"].as_str().unwrap().contains(":p"), "{v}");
+    assert!(hits[0]["score"].as_f64().is_some());
+}

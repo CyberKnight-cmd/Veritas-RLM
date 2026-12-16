@@ -22,20 +22,30 @@ pub fn ort_env() -> Result<ort::environment::Environment> {
 const BATCH: usize = 16;
 const MAX_CHARS: usize = 8_000;
 
-pub struct Embedder(Mutex<TextEmbedding>);
+/// Small GPU batches: BGE-M3 attention over 2k-token pages would not fit 6 GB at batch 16.
+const GPU_BATCH: usize = 4;
+
+pub struct Embedder(Mutex<TextEmbedding>, usize);
 
 impl Embedder {
-    pub fn new(cache_dir: &Path) -> Result<Embedder> {
-        let opts = TextInitOptions::new(EmbeddingModel::BGEM3)
+    /// `gpu` is for offline indexing (llama-server stopped); queries stay on CPU so they never compete for VRAM.
+    pub fn new(cache_dir: &Path, gpu: bool) -> Result<Embedder> {
+        let mut opts = TextInitOptions::new(EmbeddingModel::BGEM3)
             .with_cache_dir(cache_dir.to_path_buf())
             .with_environment(ort_env()?);
-        Ok(Embedder(Mutex::new(TextEmbedding::try_new(opts)?)))
+        if gpu {
+            // Without error_on_failure ort falls back to CPU when CUDA cannot load.
+            opts = opts.with_execution_providers(vec![ort::ep::CUDA::default()
+                .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested)
+                .build()]);
+        }
+        Ok(Embedder(Mutex::new(TextEmbedding::try_new(opts)?), if gpu { GPU_BATCH } else { BATCH }))
     }
 
     pub fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         // fastembed's embed takes &mut self, so concurrent queries serialise here.
         let mut m = self.0.lock().map_err(|_| anyhow!("embedder poisoned"))?;
-        Ok(m.embed(texts, Some(BATCH))?)
+        Ok(m.embed(texts, Some(self.1))?)
     }
 }
 
@@ -52,7 +62,14 @@ impl Dense {
     pub fn build(pages: &[Page], emb: &Embedder, dir: &Path) -> Result<()> {
         std::fs::create_dir_all(dir)?;
         let texts: Vec<String> = pages.iter().map(|p| p.body().chars().take(MAX_CHARS).collect()).collect();
-        let vecs = emb.embed(&texts)?;
+        // Embed in length order so each batch pads to a similar length, then restore page order.
+        let mut order: Vec<usize> = (0..texts.len()).collect();
+        order.sort_by_key(|&i| texts[i].len());
+        let sorted: Vec<String> = order.iter().map(|&i| texts[i].clone()).collect();
+        let mut vecs = vec![Vec::new(); texts.len()];
+        for (v, &i) in emb.embed(&sorted)?.into_iter().zip(&order) {
+            vecs[i] = v;
+        }
         let index = Index::new(&options())?;
         index.reserve(vecs.len())?;
         for (i, v) in vecs.iter().enumerate() {

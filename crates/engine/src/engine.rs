@@ -38,7 +38,7 @@ impl Engine {
         let pages: Vec<Page> = load_jsonl(pages)?;
         PageStore::build(&pages, out)?;
         Lexical::build(&pages, &out.join("tantivy"))?;
-        Dense::build(&pages, &Embedder::new(&embed_cache())?, out)?;
+        Dense::build(&pages, &Embedder::new(&embed_cache(), true)?, out)?;
         let n_facts = match facts {
             Some(p) => {
                 let facts: Vec<Fact> = load_jsonl(p)?;
@@ -56,7 +56,7 @@ impl Engine {
             store: PageStore::open(dir)?,
             lex: Lexical::open(&dir.join("tantivy"))?,
             dense: Dense::open(dir)?,
-            emb: Embedder::new(&embed_cache())?,
+            emb: Embedder::new(&embed_cache(), false)?,
             facts: facts_dir.exists().then(|| FactsIndex::open(&facts_dir)).transpose()?,
         })
     }
@@ -89,6 +89,12 @@ impl Engine {
                 Some(Hit { snippet: snippet(&body, pos, SNIPPET_RADIUS), doc_id: p.doc_id, page_id: id, score, source })
             })
             .collect())
+    }
+
+    /// Dense-only nearest pages (no BM25, no fusion): the chunk-and-summarise baseline's retriever.
+    pub fn dense_search(&self, query: &str, top_k: usize) -> Result<Vec<(PageId, f32)>> {
+        let qvec = self.emb.embed(&[query.to_string()])?;
+        self.dense.search(&qvec[0], top_k)
     }
 
     /// Unknown ids are skipped.

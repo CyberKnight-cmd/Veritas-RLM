@@ -1,5 +1,5 @@
-//! `veritas serve`: POST /ask (SSE), GET /page/{page_id}, GET /health (contracts/README.md).
-use axum::extract::{Path, State};
+//! `veritas serve`: POST /ask (SSE), GET /page/{page_id}, GET /search, GET /health (contracts/README.md).
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -33,6 +33,7 @@ pub fn app(ctx: Arc<Ctx>, default_deadline_ms: u64) -> Router {
         .route("/ask", post(ask_handler))
         .route("/page/{page_id}", get(page_handler))
         .route("/health", get(health_handler))
+        .route("/search", get(search_handler))
         .with_state(AppState { ctx, default_deadline_ms })
 }
 
@@ -55,4 +56,21 @@ async fn page_handler(State(s): State<AppState>, Path(id): Path<String>) -> Resp
 
 async fn health_handler(State(s): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({"ok": true, "pages": s.ctx.engine.store().page_ids().len()}))
+}
+
+#[derive(Deserialize)]
+struct SearchReq {
+    q: String,
+    k: Option<usize>,
+}
+
+/// Dense-only page search, used by the chunk-and-summarise baseline.
+async fn search_handler(State(s): State<AppState>, Query(req): Query<SearchReq>) -> Response {
+    let engine = s.ctx.engine.clone();
+    let k = req.k.unwrap_or(5).clamp(1, 50);
+    match tokio::task::spawn_blocking(move || engine.dense_search(&req.q, k)).await {
+        Ok(Ok(hits)) => Json(hits.into_iter().map(|(page_id, score)| json!({"page_id": page_id, "score": score})).collect::<Vec<_>>()).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
