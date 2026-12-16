@@ -28,6 +28,17 @@ async fn synthesis_drops_unshown_citations_and_bad_lines() {
 }
 
 #[tokio::test]
+async fn synthesis_drops_repeated_claims() {
+    let line = "{\"text\": \"Acme FY2023 revenue was ₹1,250 crore.\", \"page_ids\": [\"acme-ar-2023:p3\"]}\n";
+    let again = "{\"text\": \" acme FY2023 revenue was ₹1,250 crore. \", \"page_ids\": [\"acme-ar-2023:p3\"]}\n";
+    let s = mock_llm(vec![stream(&[line, again, line])]).await;
+    let b = Budget::new(Instant::now(), Duration::from_secs(20), &BudgetCfg::default());
+    let mut seen = 0;
+    let claims = synthesize(&LlmClient::new(&s.uri()), "q", &facts(), &b, 45.0, |_| seen += 1).await;
+    assert_eq!((claims.len(), seen), (1, 1), "a small model looping on one sentence must not repeat it in the answer");
+}
+
+#[tokio::test]
 async fn synthesis_max_tokens_from_budget() {
     let s = mock_llm(vec![stream(&[""])]).await;
     let b = Budget::new(Instant::now(), Duration::from_secs(20), &BudgetCfg::default());

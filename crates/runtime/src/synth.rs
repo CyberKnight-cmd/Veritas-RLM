@@ -65,20 +65,30 @@ pub async fn synthesize(
             Ok(s) => s,
             Err(e) => return eprintln!("synthesis: {e}"),
         };
+        let (mut said, mut repeats) = (HashSet::new(), 0);
+        // Small models sometimes loop on one sentence: keep the first, and stop once it repeats twice running.
+        let mut accept = |c: Claim| {
+            if said.insert(c.text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()) {
+                repeats = 0;
+                on_claim(c.clone());
+                claims.push(c);
+            } else {
+                repeats += 1;
+            }
+            repeats >= 2
+        };
         let mut buf = String::new();
         while let Some(Ok(delta)) = stream.next().await {
             buf.push_str(&delta);
             while let Some(i) = buf.find('\n') {
                 let line: String = buf.drain(..=i).collect();
-                if let Some(c) = parse(&line, &allowed) {
-                    on_claim(c.clone());
-                    claims.push(c);
+                if parse(&line, &allowed).is_some_and(&mut accept) {
+                    return;
                 }
             }
         }
         if let Some(c) = parse(&buf, &allowed) {
-            on_claim(c.clone());
-            claims.push(c);
+            accept(c);
         }
     };
     within(budget.t_cut, run).await;
