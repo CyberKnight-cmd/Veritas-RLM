@@ -1,10 +1,25 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use cli::config::Config;
+use runtime::answer::Claim;
+use runtime::ask::{ask, Ctx, RuntimeCfg};
+use runtime::llm::LlmClient;
+use runtime::verify::Verifier;
+use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Parser)]
 #[command(name = "veritas", about = "Page-cited answers over large document sets")]
 struct Cli {
+    /// Config file (flags override it).
+    #[arg(long, global = true, default_value = "veritas.toml")]
+    config: PathBuf,
+    #[arg(long, global = true)]
+    index: Option<PathBuf>,
+    #[arg(long, global = true)]
+    llm: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -20,13 +35,111 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Answer one question.
+    Ask {
+        question: String,
+        /// e.g. 20s or 20000ms
+        #[arg(long)]
+        deadline: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify claims.jsonl (one {text, page_ids} per line) into verdicts.jsonl.
+    Verify {
+        #[arg(long = "in")]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// HTTP/SSE API for the demo.
+    Serve {
+        #[arg(long, default_value_t = 7070)]
+        port: u16,
+    },
 }
 
-fn main() -> Result<()> {
-    match Cli::parse().cmd {
+fn parse_duration(s: &str) -> Result<Duration> {
+    let s = s.trim();
+    Ok(match s.strip_suffix("ms") {
+        Some(n) => Duration::from_millis(n.parse()?),
+        None => Duration::from_secs_f64(s.trim_end_matches('s').parse()?),
+    })
+}
+
+fn verifier(cfg: &Config) -> Option<Arc<Verifier>> {
+    match Verifier::load(&cfg.minicheck_dir, cfg.tau) {
+        Ok(v) => Some(Arc::new(v)),
+        Err(e) => {
+            eprintln!("warning: verifier not loaded ({e}); claims will be marked unverified");
+            None
+        }
+    }
+}
+
+async fn context(cfg: &Config) -> Result<Ctx> {
+    let engine = Arc::new(engine::Engine::open(&cfg.index_dir)?);
+    let llm = LlmClient::new(&cfg.llm_url);
+    let decode_tok_s = llm.measure_decode_tok_s().await.unwrap_or_else(|e| {
+        eprintln!("warning: decode speed not measured ({e}); assuming 45 tok/s");
+        45.0
+    });
+    let rt = RuntimeCfg { slots: cfg.slots, tau: cfg.tau, decode_tok_s, ..Default::default() };
+    Ok(Ctx { engine, llm, verifier: verifier(cfg), cfg: rt })
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let mut cfg = Config::load(&cli.config)?;
+    if let Some(i) = cli.index {
+        cfg.index_dir = i;
+    }
+    if let Some(l) = cli.llm {
+        cfg.llm_url = l;
+    }
+    std::env::set_var("VERITAS_EMBED_CACHE", &cfg.embed_cache_dir);
+
+    match cli.cmd {
         Cmd::Index { pages, facts, out } => {
             let s = engine::Engine::build(&pages, facts.as_deref(), &out)?;
             println!("indexed {} pages, {} facts in {:.1}s -> {}", s.pages, s.facts, s.secs, out.display());
+        }
+        Cmd::Ask { question, deadline, json } => {
+            let ctx = context(&cfg).await?;
+            let d = deadline.as_deref().map(parse_duration).transpose()?.unwrap_or(Duration::from_millis(cfg.deadline_ms));
+            let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+            tokio::spawn(async move { while rx.recv().await.is_some() {} });
+            let a = ask(&ctx, &question, d, tx).await;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&a)?);
+            } else {
+                println!("{:?} in {} ms (deadline {} ms)", a.status, a.elapsed_ms, a.deadline_ms);
+                for c in &a.claims {
+                    println!("- {} [{}] ({:?} {:.2})", c.text, c.page_ids.join(", "), c.verdict.unwrap(), c.score.unwrap_or(0.0));
+                }
+                for c in &a.conflicts {
+                    println!("! conflict: {} [{}] vs {} [{}]", c.claim_a, c.page_a, c.claim_b, c.page_b);
+                }
+                println!("timings: {:?}", a.timings_ms);
+            }
+        }
+        Cmd::Verify { input, out } => {
+            let engine = engine::Engine::open(&cfg.index_dir)?;
+            let v = Verifier::load(&cfg.minicheck_dir, cfg.tau)?;
+            let mut claims: Vec<Claim> = engine::load_jsonl(&input)?;
+            v.verify(&engine, &mut claims)?;
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&out)?);
+            for c in &claims {
+                writeln!(f, "{}", serde_json::to_string(c)?)?;
+            }
+            println!("verified {} claims -> {}", claims.len(), out.display());
+        }
+        Cmd::Serve { port } => {
+            let deadline = cfg.deadline_ms;
+            let app = cli::serve::app(Arc::new(context(&cfg).await?), deadline);
+            let l = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+            println!("veritas serve on http://127.0.0.1:{port}");
+            axum::serve(l, app).await?;
         }
     }
     Ok(())

@@ -1,0 +1,8 @@
+# Copy to veritas.toml. CLI flags (--index, --llm) override these.
+llm_url = "http://127.0.0.1:8080"
+slots = 4            # = llama-server -np
+deadline_ms = 20000
+tau = 0.5            # MiniCheck threshold; calibrate on fixtures
+index_dir = "data/index"
+minicheck_dir = "models/minicheck"
+embed_cache_dir = "models/fastembed"

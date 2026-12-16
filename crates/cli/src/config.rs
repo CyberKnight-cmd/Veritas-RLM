@@ -1,0 +1,41 @@
+//! `veritas.toml` with defaults; CLI flags override it.
+use anyhow::Result;
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub llm_url: String,
+    pub slots: usize,
+    pub deadline_ms: u64,
+    pub tau: f32,
+    pub index_dir: PathBuf,
+    pub minicheck_dir: PathBuf,
+    pub embed_cache_dir: PathBuf,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            llm_url: "http://127.0.0.1:8080".into(),
+            slots: 4,
+            deadline_ms: 20_000,
+            tau: 0.5,
+            index_dir: "data/index".into(),
+            minicheck_dir: "models/minicheck".into(),
+            embed_cache_dir: "models/fastembed".into(),
+        }
+    }
+}
+
+impl Config {
+    /// Reads `path` if it exists, otherwise defaults.
+    pub fn load(path: &Path) -> Result<Config> {
+        if path.exists() {
+            Ok(toml::from_str(&std::fs::read_to_string(path)?)?)
+        } else {
+            Ok(Config::default())
+        }
+    }
+}
