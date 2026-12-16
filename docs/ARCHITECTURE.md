@@ -34,7 +34,7 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    CLI["cli (bin: veritas)<br/>index | ask | verify | serve"] --> RT
+    CLI["cli (bin: veritas)<br/>open | add | tui | ask | index | verify | serve"] --> RT
     CLI --> ENG
     RT["runtime (lib)<br/>root loop, deadline, llm client,<br/>sub_llm_batch, verifier"] --> ENG
     ENG["engine (lib)<br/>lexical, vector, rrf, store, facts"]
@@ -45,7 +45,7 @@ flowchart TB
 
 - `engine` has no network or LLM code. It is a pure library and is tested against `contracts/fixtures/`.
 - `runtime` owns everything with a clock: LLM calls, cancellation and the deadline.
-- `cli` contains wiring only.
+- `cli` holds the terminal app (`tui/`), the add pipeline (`add.rs`) and wiring; it starts llama-server when none is running.
 
 ## 3. Query sequence
 
@@ -96,6 +96,8 @@ These are exposed to Qwen3.5-4B as OpenAI-style tools. The model never sees raw 
 
 If the model emits an invalid tool call, or none at all, the runtime runs the **default plan**: `hybrid_search(question)` → the top 8 pages as 4 tasks of 2 pages each → synthesis.
 
+**What ships by default.** On FinanceBench the planner turns and per-task extraction cost more time than they bought with a 4B model, so the default (`planner_turns = 0`, `direct_pages = 8`) skips them: the ledger rows for the question plus the 8 best pages go straight to synthesis, which streams claims that are verified as they arrive. The tool loop is still there for a larger model (`planner_turns > 0`). See [EVAL.md](EVAL.md) for the passes behind this.
+
 ## 5. Key decisions
 
 | # | Decision | Why | Revisit if |
@@ -103,22 +105,50 @@ If the model emits an invalid tool call, or none at all, the runtime runs the **
 | D1 | Fact ledger built offline, and summaries built from it | Completeness does not depend on retrieval; contradictions become a group-by | Ledger extraction quality is poor on the fixtures |
 | D2 | Tool calling in Rust instead of the Python RLM REPL | No interpreter on the hot path; deterministic deadline control | The 4B model cannot plan with tools at all |
 | D3 | `sub_llm_batch` takes `page_id`s only | Fixed page text means llama-server prompt-cache hits on repeat pages, and citations stay exact | — |
-| D4 | One LLM (Qwen3.5-4B Q4_K_M) for every role | 6 GB VRAM; swapping models costs more time than it saves | We get more VRAM or an API |
+| D4 | One LLM (Qwen3.5-4B Q4_K_M) for every role | 6 GB VRAM; swapping models costs more time than it saves | We get more VRAM; every model is a config value ([MODELS.md](MODELS.md)) |
+| D8 | Adding documents is split in two: searchable first, ledger and summary in the background | Nobody should wait an hour of LLM extraction to ask the first question | — |
+| D9 | One workspace per document set, rebuilt whole | Rebuilding 1,000 pages takes about a minute; incremental index surgery is not worth its bugs at this size | Workspaces grow past ~20k pages → cache embeddings by page hash |
 | D5 | No CacheBlend/LMCache | KV store for 1,000 pages ≫ VRAM; fragile; llama-server prompt cache covers repeated prefixes | We move to a large GPU |
 | D6 | Python only offline (ingest/ledger), behind file contracts | Docling has no Rust equivalent; offline time is not measured per query | Ingest time becomes the bottleneck → port the router and text path to `pdfium-render` first |
 | D7 | Verifier inside the Rust runtime via `ort` | On the query path; one binary | ONNX export blocks (see SRS §9) |
 
-## 6. Data layout on disk
+## 6. Adding documents
+
+`veritas open <PDFs or folders>` (or `a` in the app) runs the same pipeline as the offline build, per workspace:
+
+```mermaid
+flowchart LR
+    IN[PDFs: drag, paste, path] --> CP[copy into workspace/corpus]
+    CP --> RD[ingest: route each page,<br/>OCR scans in chunks over all cores]
+    RD --> TB[table facts + contradictions]
+    TB --> IX[index: BM25 + vectors + ledger]
+    IX --> READY((questions work))
+    IX --> S1[first summary from table facts]
+    S1 --> NF[narrative facts, 1 LLM slot]
+    NF --> IX2[ledger index only,<br/>vectors hard-linked]
+    IX2 --> S2[full verified summary]
+```
+
+- Conversion is cached by file hash; narrative extraction logs every page it has read; re-adding or resuming only does new work.
+- Every step runs at low CPU priority (`nice 10`), and background LLM work takes one slot, so the app and its questions stay responsive.
+- Each new index is built beside the old one and swapped in by rename; the app reloads it without restarting, and questions in flight keep the old one.
+
+## 7. Data layout on disk
 
 ```
-data/
-├── corpus/                 # source PDFs (not committed)
-├── pages.jsonl             # ingest output
-├── facts.jsonl             # ledger output
-├── contradictions.jsonl    # ledger output
-├── summary.json            # ledger output (verified)
+data/                         # the default workspace (FinanceBench); others live in data/workspaces/<name>/
+├── corpus/                   # source PDFs (copied in; not committed)
+├── pages.jsonl               # ingest output
+├── facts.tables.jsonl        # table pass
+├── facts.llm.jsonl (.seen)   # narrative pass (+ the pages it has read)
+├── facts.jsonl               # both, merged
+├── contradictions.jsonl
+├── summary.json              # verified
+├── questions.txt             # optional examples for the Ask box
 └── index/
-    ├── tantivy/            # pages + facts
-    ├── vectors.usearch     # f16 HNSW, opened with view()
-    └── pages.bin           # page store (offsets + text), mmapped
+    ├── tantivy/              # pages
+    ├── facts/                # ledger index + conflicts
+    ├── vectors.usearch       # f16 HNSW, opened with view()
+    ├── vectors.meta.json     # which embedder built it
+    └── pages.bin             # page store (offsets + text), mmapped
 ```
