@@ -17,11 +17,13 @@ from ledger.tables import doc_meta, statement_type
 
 FACT_OFFSET = 1000  # fact_ids f1–f999 belong to the table pass on the same page
 PAGE_CHARS = 8000  # ~2.4k tokens: page + prompt + output fit one 4,096-token llama-server slot
-MAX_FACTS = 8
+MAX_FACTS = 6  # output tokens are the bottleneck over 10k pages: few, short facts
 MIN_CHARS = 200
+# Exhibit indexes, signature pages and officer certifications carry no analyst facts.
+BOILERPLATE = re.compile(r"^\s*(SIGNATURES|EXHIBIT INDEX|INDEX TO EXHIBITS|Exhibit\s+(No\.|Number|\d+(\.\d+)?)\s*$|CERTIFICATION|.*\bPursuant to 18 U\.S\.C\. Section 1350)", re.I | re.M)
 
 SYSTEM = (
-    "You build a fact ledger from one page of a company filing. Extract at most 8 facts that matter to an analyst: "
+    "You build a fact ledger from one page of a company filing. Extract at most 6 facts that matter to an analyst: "
     "figures with their period, dates and deadlines, obligations, guidance, and especially exceptions and conditions "
     "(unless, except, notwithstanding, subject to). For each fact give: kind, metric (what it is about, a short noun "
     "phrase), value exactly as written, period (e.g. FY2022, 2023-06-30) or null, qualifier and qualifier_text when "
@@ -33,12 +35,12 @@ SCHEMA = {"type": "object", "required": ["facts"], "properties": {"facts": {"typ
     "type": "object", "required": ["kind", "metric", "value", "period", "qualifier", "qualifier_text", "quote"],
     "properties": {
         "kind": {"enum": ["number", "date", "obligation", "exception", "definition", "statement"]},
-        "metric": {"type": "string", "maxLength": 80},
-        "value": {"type": "string", "maxLength": 80},
+        "metric": {"type": "string", "maxLength": 60},
+        "value": {"type": "string", "maxLength": 60},
         "period": {"type": ["string", "null"]},
         "qualifier": {"enum": ["none", "unless", "except", "notwithstanding", "subject_to", "other"]},
         "qualifier_text": {"type": ["string", "null"]},
-        "quote": {"type": "string", "maxLength": 240},
+        "quote": {"type": "string", "maxLength": 160},
     }}}}}
 
 Chat = Callable[[list[dict]], str]
@@ -54,7 +56,8 @@ def quote_ok(quote: str, text: str) -> bool:
 
 
 def wants(page: dict) -> bool:
-    return len(page["text"].strip()) >= MIN_CHARS and statement_type(page["text"]) is None
+    head = "\n".join(page["text"].split("\n")[:6])
+    return len(page["text"].strip()) >= MIN_CHARS and statement_type(page["text"]) is None and not BOILERPLATE.search(head)
 
 
 def _messages(page: dict) -> list[dict]:
@@ -100,7 +103,7 @@ def page_facts(page: dict, chat: Chat) -> list[dict] | None:
 
 def llama_chat(url: str = "http://127.0.0.1:8080") -> Chat:
     def chat(messages: list[dict]) -> str:
-        body = {"messages": messages, "temperature": 0, "max_tokens": 900,
+        body = {"messages": messages, "temperature": 0, "max_tokens": 700,
                 "response_format": {"type": "json_schema", "json_schema": {"name": "facts", "schema": SCHEMA}}}
         req = urllib.request.Request(f"{url}/v1/chat/completions", json.dumps(body).encode(), {"content-type": "application/json"})
         with urllib.request.urlopen(req, timeout=120) as r:

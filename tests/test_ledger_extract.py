@@ -66,3 +66,16 @@ def test_run_resumes_and_records_failures(tmp_path):
     seen.clear()
     extract.run(pages, out, failed, chat, workers=2)  # resume: only the failed page is retried
     assert len(seen) == 2 and all("acme-ar-2023:p8" in s for s in seen)
+
+
+def test_boilerplate_pages_are_skipped():
+    sig = dict(PAGE, text="SIGNATURES\nPursuant to the requirements of Section 13 or 15(d) of the Securities Exchange Act of 1934, "
+                          "the registrant has duly caused this report to be signed on its behalf by the undersigned. " * 2)
+    cert = dict(PAGE, text="Exhibit 32.1\nCERTIFICATION PURSUANT TO 18 U.S.C. SECTION 1350\n" + "I certify that the report fully complies. " * 6)
+    assert not extract.wants(sig) and not extract.wants(cert)
+
+
+def test_output_is_compact():
+    facts = extract.SCHEMA["properties"]["facts"]
+    assert facts["maxItems"] == 6
+    assert facts["items"]["properties"]["quote"]["maxLength"] == 160
