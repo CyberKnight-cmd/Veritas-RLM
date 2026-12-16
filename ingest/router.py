@@ -10,7 +10,16 @@ Route = Literal["digital", "scanned"]
 def page_texts(pdf: Path) -> list[str]:
     doc = pdfium.PdfDocument(pdf)
     try:
-        return [doc[i].get_textpage().get_text_range() for i in range(len(doc))]
+        texts = []
+        for i in range(len(doc)):
+            page = doc[i]
+            textpage = page.get_textpage()
+            try:
+                texts.append(textpage.get_text_range())
+            finally:  # release handles explicitly so Windows can delete/move the PDF afterwards
+                textpage.close()
+                page.close()
+        return texts
     finally:
         doc.close()
 
