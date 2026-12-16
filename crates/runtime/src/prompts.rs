@@ -23,6 +23,33 @@ next to the facts you used. Keep exact numbers, units, dates and qualifiers. Men
 documents as its own claim citing both pages.";
 
 /// Canonical page rendering (RT-R2).
-pub fn render_pages(pages: &[Page]) -> String {
-    pages.iter().map(|p| format!("<page id=\"{}\">\n{}\n</page>\n", p.page_id, p.body())).collect()
+/// Per-page cap so 3 pages fit one 4,096-token llama-server slot (10-K table pages run ~2k tokens).
+pub const MAX_PAGE_CHARS: usize = 3_000;
+
+/// Window of `body` with the most distinct `focus` terms; the page start when nothing matches.
+fn focus_window(body: &str, focus: &str) -> String {
+    if body.chars().count() <= MAX_PAGE_CHARS {
+        return body.to_string();
+    }
+    let terms: Vec<String> = focus.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).map(|w| w.to_lowercase()).collect();
+    let re = (!terms.is_empty())
+        .then(|| regex::Regex::new(&format!("(?i){}", terms.iter().map(|t| regex::escape(t)).collect::<Vec<_>>().join("|"))).ok())
+        .flatten();
+    let hits: Vec<(usize, String)> = re.map_or(Vec::new(), |r| r.find_iter(body).take(500).map(|m| (m.start(), m.as_str().to_lowercase())).collect());
+    let half = MAX_PAGE_CHARS / 2;
+    let best = hits
+        .iter()
+        .map(|&(pos, _)| {
+            let near: std::collections::HashSet<&str> = hits.iter().filter(|(q, _)| q.abs_diff(pos) <= half).map(|(_, t)| t.as_str()).collect();
+            (near.len(), pos)
+        })
+        .max_by_key(|&(n, pos)| (n, std::cmp::Reverse(pos)));
+    match best {
+        Some((_, pos)) => engine::lexical::snippet(body, pos, half),
+        None => body.chars().take(MAX_PAGE_CHARS).collect(),
+    }
+}
+
+pub fn render_pages(pages: &[Page], focus: &str) -> String {
+    pages.iter().map(|p| format!("<page id=\"{}\">\n{}\n</page>\n", p.page_id, focus_window(&p.body(), focus))).collect()
 }

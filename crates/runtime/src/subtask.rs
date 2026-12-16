@@ -34,7 +34,7 @@ fn schema(name: &str, items: Value, key: &str) -> Value {
 
 async fn run_task(llm: &LlmClient, store: &PageStore, t: &SubTask, system: &str, format: Value, max_tokens: u32) -> Option<Value> {
     let pages: Vec<_> = t.page_ids.iter().filter_map(|id| store.get(id)).collect();
-    let user = format!("Instruction: {}\n\n{}", t.instruction, prompts::render_pages(&pages));
+    let user = format!("Instruction: {}\n\n{}", t.instruction, prompts::render_pages(&pages, &t.instruction));
     let req = ChatRequest { messages: vec![Message::system(system), Message::user(user)], tools: None, response_format: Some(format), max_tokens };
     let r = llm.chat(&req).await.ok()?;
     serde_json::from_str(&r.content?).ok()

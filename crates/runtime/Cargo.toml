@@ -4,6 +4,7 @@ edition.workspace = true
 version.workspace = true
 
 [dependencies]
+regex = "1"
 anyhow = "1"
 async-openai = { version = "0.43", default-features = false, features = ["chat-completion", "byot", "rustls"] }
 engine = { path = "../engine" }
