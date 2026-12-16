@@ -270,7 +270,8 @@ fn claims(f: &mut Frame, area: Rect, app: &mut App) {
         let mut cites = vec![Span::raw("  ↳ ").fg(MUTED)];
         for (k, p) in c.page_ids.iter().enumerate() {
             let s = Span::raw(format!(" {p} "));
-            cites.push(if i == app.claim_sel && k == app.cite_sel { s.fg(Color::Black).bg(ACCENT) } else { s.fg(ACCENT) });
+            // The list's selection background repaints every cell, so mark the open citation by colour, not background.
+            cites.push(if i == app.claim_sel && k == app.cite_sel { s.fg(YELLOW).bold().underlined() } else { s.fg(ACCENT) });
         }
         if let Some(sc) = c.score {
             cites.push(Span::raw(format!("  support {sc:.2}")).fg(MUTED));
