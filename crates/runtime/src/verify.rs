@@ -108,8 +108,10 @@ impl Verifier {
         // Pass 1: single chunks. owner = (claim, page index within the claim).
         let mut pairs = Vec::new();
         let mut owner = Vec::new();
+        let mut bodies = vec![Vec::new(); claims.len()];
         for (i, c) in claims.iter().enumerate() {
             for (j, p) in engine.read_pages(&c.page_ids)?.into_iter().enumerate() {
+                bodies[i].push(p.body());
                 // Pages rarely repeat who they are about; the title supplies the entity.
                 let title = p.doc_title.as_deref().unwrap_or(&p.doc_id).to_string();
                 for ch in self.chunk(&p.body()) {
@@ -141,10 +143,68 @@ impl Verifier {
         for (i, s) in joined_owner.into_iter().zip(self.score(&joined)?) {
             best[i] = best[i].max(s);
         }
-        for (c, s) in claims.iter_mut().zip(best) {
+        for ((c, s), pages) in claims.iter_mut().zip(best).zip(&bodies) {
+            // MiniCheck reads table rows poorly; a claim whose every figure sits on a matching line is supported.
+            let s = if s < self.tau && figures_on_page(&c.text, pages) { self.tau } else { s };
             c.score = Some(s);
             c.verdict = Some(if s >= self.tau { Verdict::Verified } else { Verdict::Unverified });
         }
         Ok(())
+    }
+}
+
+const STOP: [&str; 20] = ["with", "were", "that", "from", "this", "have", "been", "which", "their", "they", "period", "ending",
+    "year", "years", "fiscal", "million", "billion", "thousand", "thousands", "company"];
+
+/// Figures in `s` other than years, commas dropped ("(27,819)" -> "27819").
+fn figures(s: &str) -> Vec<String> {
+    s.split(|ch: char| !(ch.is_ascii_digit() || ch == ',' || ch == '.'))
+        .map(|t| t.trim_matches(|ch| ch == ',' || ch == '.').replace(',', ""))
+        .filter(|t| t.starts_with(|ch: char| ch.is_ascii_digit()))
+        .filter(|t| !(t.len() == 4 && (t.starts_with("19") || t.starts_with("20"))))
+        .collect()
+}
+
+fn words(s: &str) -> std::collections::HashSet<String> {
+    s.split(|ch: char| !ch.is_alphabetic()).filter(|w| w.len() >= 4).map(str::to_lowercase).filter(|w| !STOP.contains(&w.as_str())).collect()
+}
+
+/// True when the claim has a figure and each one appears on a page line that shares a word with the claim,
+/// so "Revenue was $52" does not pass on a "Sales 52" row.
+pub fn figures_on_page(claim: &str, pages: &[impl AsRef<str>]) -> bool {
+    let (nums, cw) = (figures(claim), words(claim));
+    !nums.is_empty()
+        && nums.iter().all(|n| {
+            pages.iter().flat_map(|p| p.as_ref().lines()).any(|l| figures(l).contains(n) && !words(l).is_disjoint(&cw))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::figures_on_page;
+
+    const BESTBUY: &str = "Square Footage\nTotal square footage 38,658 39,011\nStores 1,238";
+    const JPM: &str = "Reductions:\nSales 52 9\nTotal reductions 1,036 1,194";
+
+    #[test]
+    fn figures_on_a_line_sharing_a_claim_word_count() {
+        assert!(figures_on_page("Fiscal 2019 total square footage was 38,658 (in thousands).", &[BESTBUY]));
+        assert!(figures_on_page("Net loss was $1.5 billion, or (27,819) thousand.", &["Net loss of $1.5 billion\nNet loss (27,819)"]));
+    }
+
+    #[test]
+    fn a_figure_on_an_unrelated_line_does_not() {
+        assert!(!figures_on_page("Revenue was $52 USD for the period ending 2023.", &[JPM]));
+    }
+
+    #[test]
+    fn every_figure_must_be_found() {
+        assert!(!figures_on_page("Total square footage was 38,658 and stores were 1,300.", &[BESTBUY]));
+        assert!(!figures_on_page("Capital expenditure was 1,600.", &["Capital expenditure (1,577)"]));
+    }
+
+    #[test]
+    fn years_alone_prove_nothing() {
+        assert!(!figures_on_page("Square footage grew in 2019.", &["Square footage 2019 2018"]));
     }
 }

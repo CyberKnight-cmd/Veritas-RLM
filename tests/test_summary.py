@@ -53,6 +53,18 @@ def test_contradiction_becomes_bullet():
     (b,) = sec["bullets"]
     assert "512" in b["text"] and "523" in b["text"] and "FY2020" in b["text"]
     assert b["page_ids"] == ["corning-2021-10k:p68", "corning-2022-10k:p61"]
+    assert b["conflict"] is True, "no single page states a disagreement, so the TUI shows it as a conflict, not unverified"
+
+
+def test_verifier_skips_conflict_bullets(tmp_path):
+    fake = tmp_path / "veritas"  # answers "verified" for every claim it is sent
+    fake.write_text("#!/bin/sh\nsed 's/.*/{\"verdict\": \"verified\", \"score\": 0.9}/' \"$3\" > \"$5\"\n")
+    fake.chmod(0o755)
+    s = {"corpus": {"title": "c", "bullets": [
+        {"text": "A and B disagree.", "fact_ids": ["a:p1:f1", "b:p1:f1"], "page_ids": ["a:p1", "b:p1"], "conflict": True},
+        {"text": "Capex was 1,577.", "fact_ids": ["a:p2:f1"], "page_ids": ["a:p2"]}]}, "documents": []}
+    conflict, doc = summary.verify_bullets(s, veritas_bin=str(fake))["corpus"]["bullets"]
+    assert conflict["verdict"] == "unverified" and doc["verdict"] == "verified"
 
 
 def test_missing_verifier_marks_unverified(tmp_path):
@@ -64,6 +76,8 @@ def test_missing_verifier_marks_unverified(tmp_path):
 def test_output_validates():
     chat = chat_with([{"text": "3M spent $1,577 million on capex in FY2018.", "fact_ids": ["3m-2018-10k:p60:f7"]}])
     doc = summary.summarise_doc(chat, "3m-2018-10k", "3M 2018 10K", FACTS)
-    s = summary.assemble(summary.summarise_corpus(chat, [doc], []), [doc], page_count=12013, fact_count=4)
+    c = {"key": {"entity": "3M", "metric": "revenue | Net sales | income statement", "period": "FY2017"},
+         "fact_ids": ["3m-2018-10k:p56:f2", "3m-2019-10k:p50:f2"], "note": "differ"}
+    s = summary.assemble(summary.summarise_corpus(chat, [doc], [c]), [doc], page_count=12013, fact_count=4)
     s = summary.verify_bullets(s, veritas_bin="/nonexistent")
     validate_obj(s, "summary")

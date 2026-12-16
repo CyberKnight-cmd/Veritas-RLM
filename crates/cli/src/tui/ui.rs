@@ -319,12 +319,13 @@ fn summary(f: &mut Frame, area: Rect, app: &mut App) {
         .enumerate()
         .map(|(i, x)| {
             let ok = x.bullets.iter().filter(|b| b.verdict == Verdict::Verified).count();
+            let warn = x.bullets.iter().filter(|b| b.conflict).count();
             let mut t: String = x.title.chars().take(w).collect();
             if x.title.chars().count() > w {
                 t.push('…');
             }
             let name = if i == 0 { Span::raw(t).bold().fg(PURPLE) } else { Span::raw(t) };
-            ListItem::new(Line::from(vec![name, Span::raw(format!("  ✓{ok}/{}", x.bullets.len())).fg(MUTED)]))
+            ListItem::new(Line::from(vec![name, Span::raw(format!("  ✓{ok}/{}", x.bullets.len() - warn)).fg(MUTED), Span::raw(if warn > 0 { format!(" ⚠{warn}") } else { String::new() }).fg(RED)]))
         })
         .collect();
     let title = format!("Summary · {} pages · {} facts", thousands(sm.page_count), thousands(sm.fact_count));
@@ -337,7 +338,11 @@ fn summary(f: &mut Frame, area: Rect, app: &mut App) {
         .bullets
         .iter()
         .map(|b| {
-            let (mark, color) = if b.verdict == Verdict::Verified { ("✓", GREEN) } else { ("?", YELLOW) };
+            let (mark, color) = match (b.conflict, b.verdict) {
+                (true, _) => ("⚠", RED),
+                (_, Verdict::Verified) => ("✓", GREEN),
+                _ => ("?", YELLOW),
+            };
             let mut lines: Vec<Line> = wrap(&b.text, width)
                 .into_iter()
                 .enumerate()

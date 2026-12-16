@@ -138,6 +138,8 @@ pub struct Bullet {
     pub page_ids: Vec<PageId>,
     pub verdict: runtime::answer::Verdict,
     pub score: Option<f32>,
+    #[serde(default)]
+    pub conflict: bool,
 }
 
 impl Summary {
@@ -597,6 +599,9 @@ mod tests {
         let titles: Vec<&str> = s.sections().iter().map(|x| x.title.as_str()).collect();
         assert_eq!(titles, ["Across all filings", "D"]);
         assert_eq!(s.corpus.bullets[0].verdict, Verdict::Verified);
+        assert!(!s.corpus.bullets[0].conflict, "older summaries carry no conflict flag");
+        let c: Bullet = serde_json::from_str(r#"{"text": "x", "page_ids": ["d:p1"], "verdict": "unverified", "conflict": true}"#).unwrap();
+        assert!(c.conflict);
     }
 
     #[test]

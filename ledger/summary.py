@@ -102,7 +102,7 @@ def summarise_corpus(chat: Chat, docs: list[dict], contradictions: list[dict]) -
         k = c["key"]
         label = k["metric"].split(" | ")[-2] if " | " in k["metric"] else k["metric"]
         bullets.append({"text": f"{k['entity']} filings disagree on {label} for {k.get('period')}: {c.get('note', '')}.",
-                        "fact_ids": c["fact_ids"], "page_ids": _pages(c["fact_ids"])})
+                        "fact_ids": c["fact_ids"], "page_ids": _pages(c["fact_ids"]), "conflict": True})
     return {"title": "Across all filings", "bullets": bullets}
 
 
@@ -113,7 +113,12 @@ def assemble(corpus: dict, docs: list[dict], page_count: int, fact_count: int) -
 
 def verify_bullets(s: dict, veritas_bin: str = "target/release/veritas") -> dict:
     """Runs `veritas verify` over every bullet; without the binary every bullet is `unverified`."""
-    bullets = s["corpus"]["bullets"] + [b for d in s["documents"] for b in d["bullets"]]
+    every = s["corpus"]["bullets"] + [b for d in s["documents"] for b in d["bullets"]]
+    for b in every:
+        b["verdict"] = "unverified"
+        b.pop("score", None)
+    # No single page states a disagreement, so conflict bullets are never sent to the verifier.
+    bullets = [b for b in every if not b.get("conflict")]
     try:
         with tempfile.TemporaryDirectory() as d:
             src, dst = Path(d) / "claims.jsonl", Path(d) / "verdicts.jsonl"
@@ -123,8 +128,6 @@ def verify_bullets(s: dict, veritas_bin: str = "target/release/veritas") -> dict
                 b["verdict"], b["score"] = v.get("verdict", "unverified"), v.get("score", 0.0)
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"warning: verifier unavailable ({e}); bullets marked unverified", file=sys.stderr)
-        for b in bullets:
-            b["verdict"] = "unverified"
     return s
 
 
