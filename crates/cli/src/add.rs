@@ -251,14 +251,16 @@ fn ledger_and_index(ws: &Path, stage: Stage, note: &mut impl FnMut(Note)) -> Res
             std::fs::remove_dir_all(d)?;
         }
     }
-    if stage == Stage::Facts || !index.exists() {
-        engine::Engine::build_with(&ws.join("pages.jsonl"), Some(&facts), &fresh, &mut |done, total| {
-            note(Note { stage: index_stage, text: format!("embedding pages {done}/{total}"), frac: Some(done as f32 / total.max(1) as f32) });
-        })?;
-    } else {
-        // Pages are unchanged after enrichment: reuse the embedded index and rebuild only the ledger part.
+    let pages = ws.join("pages.jsonl");
+    if index.exists() && pages_unchanged(&pages, &index) {
+        // Same pages (enrichment, or re-adding files already here): reuse the embedded index, rebuild only the ledger.
         link_tree(&index, &fresh, "facts")?;
         engine::Engine::build_facts(&facts, &fresh)?;
+    } else {
+        engine::Engine::build_with(&pages, Some(&facts), &fresh, &mut |done, total| {
+            note(Note { stage: index_stage, text: format!("embedding pages {done}/{total}"), frac: Some(done as f32 / total.max(1) as f32) });
+        })?;
+        record_pages(&pages, &fresh)?;
     }
     // An open engine keeps reading the old files through its handles, so swap by rename, never in place.
     if index.exists() {
@@ -266,6 +268,22 @@ fn ledger_and_index(ws: &Path, stage: Stage, note: &mut impl FnMut(Note)) -> Res
     }
     std::fs::rename(&fresh, &index)?;
     Ok(n)
+}
+
+fn pages_digest(pages: &Path) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::fs::read(pages).ok()?.hash(&mut h);
+    Some(format!("{:016x}", h.finish()))
+}
+
+/// True when `index` was built from exactly these pages, so only its ledger part needs rebuilding.
+fn pages_unchanged(pages: &Path, index: &Path) -> bool {
+    pages_digest(pages).is_some_and(|d| std::fs::read_to_string(index.join("pages.digest")).is_ok_and(|r| r == d))
+}
+
+fn record_pages(pages: &Path, index: &Path) -> Result<()> {
+    Ok(std::fs::write(index.join("pages.digest"), pages_digest(pages).unwrap_or_default())?)
 }
 
 /// Mirrors `src` into `dst` with hard links (instant, no extra disk), leaving out the `skip` subfolder.
@@ -475,6 +493,19 @@ mod tests {
         let mut nice = String::new();
         python(&["-c", "import os, sys; print(os.nice(0), file=sys.stderr)"], |l| nice = l.to_string()).unwrap();
         assert!(nice.parse::<i32>().unwrap() >= BACKGROUND_NICE, "OCR and extraction must yield the CPU to the app: nice {nice}");
+    }
+
+    #[test]
+    fn an_index_is_reused_only_for_the_pages_it_was_built_from() {
+        let t = tempfile::tempdir().unwrap();
+        let (pages, index) = (t.path().join("pages.jsonl"), t.path().join("index"));
+        std::fs::create_dir_all(&index).unwrap();
+        std::fs::write(&pages, "{\"page_id\": \"a:p1\"}\n").unwrap();
+        assert!(!pages_unchanged(&pages, &index), "no record yet");
+        record_pages(&pages, &index).unwrap();
+        assert!(pages_unchanged(&pages, &index));
+        std::fs::write(&pages, "{\"page_id\": \"a:p1\"}\n{\"page_id\": \"b:p1\"}\n").unwrap();
+        assert!(!pages_unchanged(&pages, &index), "a new page means a new index");
     }
 
     #[test]
