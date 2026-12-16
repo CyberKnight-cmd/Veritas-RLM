@@ -1,3 +1,4 @@
+import re
 import json
 import subprocess
 import sys
@@ -64,6 +65,7 @@ def test_cli_skips_corrupt_pdf(pdfs, tmp_path):
     assert r.returncode == 0, r.stderr
     assert validate_jsonl(out, "pages") == 1
     assert "bad.pdf" in r.stderr
+    assert re.search(r"^\[\d/2\] good\.pdf: 1 pages \(0 scanned\)$", r.stderr, re.M), "per-file progress for veritas add"
 
 
 def test_cli_cache_hit_reuses_records(pdfs, tmp_path):

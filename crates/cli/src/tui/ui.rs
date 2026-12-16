@@ -7,6 +7,7 @@ use ratatui::widgets::{
     Bar, BarChart, BarGroup, Block, BorderType, Cell, Clear, LineGauge, List, ListItem, ListState, Padding, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Wrap,
 };
 use ratatui::Frame;
+use crate::add as cli_add;
 use runtime::answer::Verdict;
 use std::time::Duration;
 
@@ -78,6 +79,57 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.help {
         help(f);
     }
+    if let Some(p) = &app.prompt {
+        add_prompt(f, app, p);
+    }
+}
+
+fn add_prompt(f: &mut Frame, app: &App, value: &str) {
+    let [a] = Layout::vertical([Constraint::Length(11)]).flex(Flex::Center).areas(f.area());
+    let [a] = Layout::horizontal([Constraint::Max(90)]).flex(Flex::Center).areas(a);
+    let w = a.width.saturating_sub(8) as usize;
+    // Keep the end of a long path in view: that is where the typing happens.
+    let shown: String = value.chars().skip(value.chars().count().saturating_sub(w)).collect();
+    let lines = vec![
+        Line::from(vec![Span::raw("› ").bold().fg(ACCENT), Span::raw(shown), Span::raw("▏").fg(ACCENT)]),
+        Line::raw(""),
+        Line::from(Span::raw("Drag a PDF or folder onto this window, paste a path, or type one (Tab completes).").fg(MUTED)),
+        Line::from(Span::raw("Digital and scanned PDFs both work: pages without text are read with OCR.").fg(MUTED)),
+        Line::from(Span::raw(format!("Copied into {}", app.workspace.join("corpus").display())).fg(MUTED)),
+        Line::raw(""),
+        Line::from(vec![Span::raw(" ⏎ ").bold().fg(ACCENT), Span::raw("add  ").fg(MUTED), Span::raw(" tab ").bold().fg(ACCENT), Span::raw("complete  ").fg(MUTED), Span::raw(" esc ").bold().fg(ACCENT), Span::raw("cancel").fg(MUTED)]),
+    ];
+    f.render_widget(Clear, a);
+    f.render_widget(Paragraph::new(lines).block(panel("Add documents", true).padding(Padding::horizontal(2))), a);
+}
+
+/// The add job's stage checklist, shown at the top of Library while it runs (or failed).
+fn add_job(f: &mut Frame, area: Rect, app: &App) {
+    let Some(j) = &app.job else { return };
+    let cur = cli_add::STAGES.iter().position(|(s, _)| *s == j.stage).unwrap_or(0);
+    let mut lines: Vec<Line> = cli_add::STAGES
+        .iter()
+        .enumerate()
+        .map(|(i, (_, name))| {
+            let (mark, color) = match (i.cmp(&cur), &j.error) {
+                (std::cmp::Ordering::Less, _) => ("✓", GREEN),
+                (std::cmp::Ordering::Equal, Some(_)) => ("✗", RED),
+                (std::cmp::Ordering::Equal, None) => (spinner(app), ACCENT),
+                _ => ("·", MUTED),
+            };
+            let pct = match (i == cur, j.frac) {
+                (true, Some(x)) if j.error.is_none() => format!("  {:.0}%", x * 100.0),
+                _ => String::new(),
+            };
+            Line::from(vec![Span::raw(format!(" {mark} ")).fg(color).bold(), Span::raw(*name), Span::raw(pct).fg(MUTED)])
+        })
+        .collect();
+    lines.push(match &j.error {
+        Some(e) => Line::from(Span::raw(format!(" {e}  (esc to dismiss, a to retry)")).fg(RED)),
+        None => Line::from(Span::raw(format!(" {} · {}", j.line, secs(j.started.elapsed()))).fg(MUTED)),
+    });
+    let title = if j.error.is_some() { "Adding documents failed" } else { "Adding documents" };
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(panel(title, true)), area);
 }
 
 fn header(f: &mut Frame, area: Rect, app: &App) {
@@ -93,6 +145,12 @@ fn header(f: &mut Frame, area: Rect, app: &App) {
         Span::raw(" · ").fg(MUTED),
         Span::raw(format!("LLM {:.0} tok/s ", app.ctx.cfg.decode_tok_s)).fg(GREEN),
     ]);
+    let mut stats = stats;
+    if let Some(j) = app.job.as_ref().filter(|j| j.error.is_none()) {
+        // Takes the LLM speed's place so the header keeps its width.
+        let step = cli_add::STAGES.iter().position(|(s, _)| *s == j.stage).unwrap_or(0) + 1;
+        *stats.spans.last_mut().expect("stats") = Span::raw(format!("{} adding {step}/{} ", spinner(app), cli_add::STAGES.len())).fg(YELLOW);
+    }
     let [left, right] = Layout::horizontal([Constraint::Min(0), Constraint::Length(stats.width() as u16)]).areas(area);
     let mut spans = vec![Span::raw(" ◆ VERITAS ").bold().fg(Color::Black).bg(ACCENT), Span::raw(" ")];
     for (i, (t, name)) in TABS.iter().enumerate() {
@@ -114,7 +172,7 @@ fn footer(f: &mut Frame, area: Rect, app: &App) {
         (Mode::Insert, _) => &[("type", "filter"), ("↑↓", "select"), ("⏎/esc", "browse")],
         (Mode::Normal, Tab::Ask) => &[("j/k", "claim"), ("h/l", "citation"), ("o", "open PDF"), ("⏎", "new question"), ("+/-", "deadline"), ("?", "help"), ("q", "quit")],
         (Mode::Normal, Tab::Summary) => &[("j/k", "filing"), ("h/l", "point"), ("J/K", "scroll page"), ("o", "open PDF"), ("?", "help")],
-        (Mode::Normal, Tab::Library) => &[("j/k", "document"), ("h/l", "page"), ("[ ]", "±10 pages"), ("/", "filter"), ("o", "open PDF"), ("?", "help")],
+        (Mode::Normal, Tab::Library) => &[("a", "add PDFs"), ("j/k", "document"), ("h/l", "page"), ("[ ]", "±10 pages"), ("/", "filter"), ("o", "open PDF"), ("?", "help")],
         (Mode::Normal, Tab::Eval) => &[("j/k", "pass"), ("1-6", "tabs"), ("?", "help"), ("q", "quit")],
         (Mode::Normal, _) => &[("j/k", "select"), ("J/K", "scroll page"), ("/", "search"), ("o", "open PDF"), ("?", "help"), ("q", "quit")],
     };
@@ -306,7 +364,11 @@ fn summary(f: &mut Frame, area: Rect, app: &mut App) {
             Line::raw("No corpus summary yet.").bold(),
             Line::raw(""),
             Line::raw("It is built offline from the fact ledger, one pass per filing, every point checked against its pages:").fg(MUTED),
-            Line::raw("uv run python -m ledger summarise --facts data/facts.jsonl --contradictions data/contradictions.jsonl --out data/summary.json").fg(ACCENT),
+            Line::raw({
+                let w = app.workspace.display();
+                format!("uv run python -m ledger summarise --facts {w}/facts.jsonl --contradictions {w}/contradictions.jsonl --pages {w}/pages.jsonl --out {w}/summary.json")
+            })
+            .fg(ACCENT),
         ];
         f.render_widget(Paragraph::new(msg).alignment(Alignment::Center).wrap(Wrap { trim: true }).block(panel("Summary", true)), area);
         return;
@@ -414,7 +476,9 @@ fn conflicts(f: &mut Frame, area: Rect, app: &mut App) {
 
 fn library(f: &mut Frame, area: Rect, app: &mut App) {
     let [left, right] = Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)]).areas(area);
-    let [inp, lst] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(left);
+    let job_h = if app.job.is_some() { cli_add::STAGES.len() as u16 + 4 } else { 0 };
+    let [job, inp, lst] = Layout::vertical([Constraint::Length(job_h), Constraint::Length(3), Constraint::Min(0)]).areas(left);
+    add_job(f, job, app);
     let docs = app.shown_docs();
     input(f, inp, "Library", &format!("{} documents", docs.len()), &app.filter, "filter by company or year", app.mode == Mode::Insert);
     let width = lst.width.saturating_sub(16) as usize;
@@ -435,6 +499,11 @@ fn library(f: &mut Frame, area: Rect, app: &mut App) {
     let mut st = ListState::default().with_selected((!docs.is_empty()).then_some(app.doc_sel));
     let extra = docs.get(app.doc_sel).map_or(String::new(), |d| format!("{}/{} · h/l [ ] · o PDF", app.page_sel + 1, d.pages.len()));
     f.render_stateful_widget(List::new(items).block(panel("Documents", app.mode == Mode::Normal)).highlight_style(Style::new().bg(SEL_BG).fg(ACCENT)).highlight_symbol("▌"), lst, &mut st);
+    if app.docs.is_empty() {
+        let hint = Text::from(vec![Line::raw(""), Line::from(vec![Span::raw("No documents yet. Press "), Span::raw(" a ").bold().fg(ACCENT), Span::raw(" to add PDFs.")])]);
+        f.render_widget(Paragraph::new(hint).alignment(Alignment::Center).block(panel("Page", false)), right);
+        return;
+    }
     viewer(f, right, &app.viewer, "Page", &extra, false);
 }
 
@@ -509,6 +578,7 @@ fn help(f: &mut Frame) {
         ("J K  PgUp PgDn  wheel", "scroll the page"),
         ("g", "back to the top of the page"),
         ("o", "open the real PDF at this page"),
+        ("a", "add PDFs: drag in, paste or type a path"),
         ("+ -", "change the answer deadline"),
         ("q  ctrl-c", "quit"),
     ];

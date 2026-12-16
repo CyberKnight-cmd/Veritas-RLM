@@ -10,8 +10,21 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
+use crate::add;
+
 pub enum Msg {
     Rt(Event),
+    Add(add::Note),
+    Added(Result<(add::Report, Box<engine::Engine>), String>),
+}
+
+/// A background `add` into this workspace.
+pub struct AddJob {
+    pub started: Instant,
+    pub stage: add::Stage,
+    pub frac: Option<f32>,
+    pub line: String,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -198,6 +211,11 @@ pub struct App {
     pub pass_sel: usize,
     pub viewer: Viewer,
     pub viewer_b: Viewer,
+    // Adding documents
+    pub prompt: Option<String>,
+    pub job: Option<AddJob>,
+    pub workspace: PathBuf,
+    summary_path: PathBuf,
 }
 
 pub struct Opts {
@@ -208,6 +226,8 @@ pub struct Opts {
     pub summary: PathBuf,
     /// Where stderr goes while the screen is up.
     pub log: PathBuf,
+    /// Where `a` adds documents (holds corpus/ and index/).
+    pub workspace: PathBuf,
 }
 
 fn load_passes(eval: &std::path::Path) -> Vec<serde_json::Value> {
@@ -239,6 +259,10 @@ fn load_docs(ctx: &Ctx) -> Vec<Doc> {
     docs
 }
 
+fn load_summary(p: &std::path::Path) -> Option<Summary> {
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
 impl App {
     pub fn new(ctx: Arc<Ctx>, rt: tokio::runtime::Handle, tx: mpsc::Sender<Msg>, opts: Opts) -> App {
         let pairs = ctx.engine.all_conflicts().unwrap_or_default();
@@ -248,7 +272,7 @@ impl App {
             stats: ctx.engine.stats(),
             docs: load_docs(&ctx),
             passes: load_passes(&opts.eval),
-            summary: std::fs::read(&opts.summary).ok().and_then(|b| serde_json::from_slice(&b).ok()),
+            summary: load_summary(&opts.summary),
             sec_sel: 0,
             bullet_sel: 0,
             ctx,
@@ -280,6 +304,10 @@ impl App {
             pass_sel: 0,
             viewer: Viewer::default(),
             viewer_b: Viewer::default(),
+            prompt: None,
+            job: None,
+            workspace: opts.workspace,
+            summary_path: opts.summary,
         }
     }
 
@@ -293,7 +321,28 @@ impl App {
     }
 
     pub fn msg(&mut self, m: Msg) {
-        let Msg::Rt(e) = m;
+        let e = match m {
+            Msg::Rt(e) => e,
+            Msg::Add(n) => {
+                if let Some(j) = &mut self.job {
+                    (j.stage, j.frac, j.line) = (n.stage, n.frac, n.text);
+                }
+                return;
+            }
+            Msg::Added(Ok((r, engine))) => {
+                self.job = None;
+                self.reload(engine);
+                let skipped = if r.skipped.is_empty() { String::new() } else { format!(" · {} unreadable", r.skipped.len()) };
+                self.flash(format!("added {} PDF(s): {} pages ({} scanned) in {:.0}s{skipped}", r.copied.added.len(), r.pages, r.scanned, r.secs));
+                return;
+            }
+            Msg::Added(Err(e)) => {
+                if let Some(j) = &mut self.job {
+                    j.error = Some(e);
+                }
+                return;
+            }
+        };
         let first_claim = matches!(e, Event::Claim(_)) && self.run.as_ref().is_some_and(|r| r.claims.is_empty());
         if let Some(r) = &mut self.run {
             r.apply(e);
@@ -303,6 +352,76 @@ impl App {
             self.cite_sel = 0;
         }
         self.sync();
+    }
+
+    /// Swaps in a freshly built engine; questions already running keep the old one.
+    fn reload(&mut self, engine: Box<engine::Engine>) {
+        let ctx = Arc::new(Ctx { engine: Arc::from(engine), llm: self.ctx.llm.clone(), verifier: self.ctx.verifier.clone(), cfg: self.ctx.cfg.clone() });
+        self.pairs = ctx.engine.all_conflicts().unwrap_or_default();
+        self.conflicted = self.pairs.iter().flat_map(|(a, b)| [a.fact_id.clone(), b.fact_id.clone()]).collect();
+        self.stats = ctx.engine.stats();
+        self.docs = load_docs(&ctx);
+        self.summary = load_summary(&self.summary_path);
+        self.ctx = ctx;
+        (self.doc_sel, self.page_sel, self.pair_sel, self.sec_sel, self.bullet_sel) = (0, 0, 0, 0, 0);
+        (self.viewer, self.viewer_b) = (Viewer::default(), Viewer::default());
+        self.sync();
+    }
+
+    fn start_add(&mut self) {
+        let input = self.prompt.clone().unwrap_or_default();
+        let sources = match add::sources(&input) {
+            Ok(s) => s,
+            Err(e) => return self.flash(e),
+        };
+        self.prompt = None;
+        self.job = Some(AddJob { started: Instant::now(), stage: add::Stage::Copy, frac: None, line: "starting".into(), error: None });
+        let (ws, tx) = (self.workspace.clone(), self.tx.clone());
+        std::thread::spawn(move || {
+            let note_tx = tx.clone();
+            let r = add::run(&ws, &sources, |n| {
+                let _ = note_tx.send(Msg::Add(n));
+            })
+            .and_then(|r| Ok((r, Box::new(engine::Engine::open(&ws.join("index"))?))))
+            .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(Msg::Added(r));
+        });
+    }
+
+    /// Bracketed paste, which is also what a file dragged onto the terminal arrives as.
+    pub fn paste(&mut self, text: &str) {
+        let text = text.trim_end_matches(['\n', '\r']);
+        if let Some(p) = &mut self.prompt {
+            p.push_str(text);
+        } else if self.mode == Mode::Insert {
+            self.input_mut().push_str(&text.replace(['\n', '\r'], " "));
+            self.edited();
+        }
+    }
+
+    fn key_prompt(&mut self, k: KeyEvent, ctrl: bool) {
+        let Some(p) = &mut self.prompt else { return };
+        match k.code {
+            KeyCode::Esc => self.prompt = None,
+            KeyCode::Enter => self.start_add(),
+            KeyCode::Tab => *p = add::complete(p),
+            KeyCode::Backspace => _ = p.pop(),
+            KeyCode::Char('u') if ctrl => p.clear(),
+            KeyCode::Char(c) if !ctrl => p.push(c),
+            _ => {}
+        }
+    }
+
+    fn open_prompt(&mut self) {
+        match &self.job {
+            Some(j) if j.error.is_none() => self.flash("still adding the last batch"),
+            _ => {
+                self.job = None;
+                self.tab = Tab::Library;
+                self.mode = Mode::Normal;
+                self.prompt = Some(String::new());
+            }
+        }
     }
 
     fn submit(&mut self) {
@@ -488,6 +607,9 @@ impl App {
             self.help = false;
             return;
         }
+        if self.prompt.is_some() {
+            return self.key_prompt(k, ctrl);
+        }
         match k.code {
             KeyCode::Tab => return self.goto((self.tab_idx() + 1) % TABS.len()),
             KeyCode::BackTab => return self.goto((self.tab_idx() + TABS.len() - 1) % TABS.len()),
@@ -559,6 +681,8 @@ impl App {
         match k.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('a') => self.open_prompt(),
+            KeyCode::Esc if self.job.as_ref().is_some_and(|j| j.error.is_some()) => self.job = None,
             KeyCode::Char(c @ '1'..='6') => self.goto(c as usize - '1' as usize),
             KeyCode::Char('/') | KeyCode::Char('i') if matches!(self.tab, Tab::Ask | Tab::Ledger | Tab::Library) => self.mode = Mode::Insert,
             KeyCode::Char('j') | KeyCode::Down => self.move_sel(1),

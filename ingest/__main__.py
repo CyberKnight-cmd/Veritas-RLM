@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from contracts.validate import validate_obj
@@ -38,13 +38,17 @@ def main() -> int:
     t0 = time.perf_counter()
     recs, failed = [], 0
     with ProcessPoolExecutor(a.workers) as ex:
-        futs = {p: ex.submit(_one, (p, ids[p], a.corpus, a.cache, not a.no_ocr)) for p in pdfs}
-        for p, f in futs.items():
+        futs = {ex.submit(_one, (p, ids[p], a.corpus, a.cache, not a.no_ocr)): p for p in pdfs}
+        for k, f in enumerate(as_completed(futs), 1):
+            p = futs[f]
             try:
-                recs.extend(f.result())
+                got = f.result()
+                recs.extend(got)
+                # Progress for `veritas add`, which parses this exact shape.
+                print(f"[{k}/{len(pdfs)}] {p.name}: {len(got)} pages ({sum(r['route'] == 'scanned' for r in got)} scanned)", file=sys.stderr, flush=True)
             except Exception as e:  # one bad file must not sink the run
                 failed += 1
-                print(f"skip {p}: {e}", file=sys.stderr)
+                print(f"skip {p}: {e}", file=sys.stderr, flush=True)
     recs.sort(key=lambda r: (r["doc_id"], r["page_no"]))
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with a.out.open("w", encoding="utf-8") as f:

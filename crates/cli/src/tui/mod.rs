@@ -6,7 +6,7 @@ mod ui;
 
 pub use app::Opts;
 use anyhow::Result;
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 use runtime::ask::Ctx;
 use std::sync::{mpsc, Arc};
@@ -45,7 +45,7 @@ pub fn run(ctx: Arc<Ctx>, opts: Opts) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let mut app = app::App::new(ctx, tokio::runtime::Handle::current(), tx, opts);
     let mut term = ratatui::init();
-    execute!(std::io::stdout(), EnableMouseCapture)?;
+    execute!(std::io::stdout(), EnableMouseCapture, EnableBracketedPaste)?;
     let res = (|| -> Result<()> {
         while !app.quit {
             term.draw(|f| ui::draw(f, &mut app))?;
@@ -53,6 +53,7 @@ pub fn run(ctx: Arc<Ctx>, opts: Opts) -> Result<()> {
                 match event::read()? {
                     Event::Key(k) if k.kind == KeyEventKind::Press => app.key(k),
                     Event::Mouse(m) => app.mouse(m),
+                    Event::Paste(t) => app.paste(&t),
                     _ => {}
                 }
             }
@@ -62,7 +63,7 @@ pub fn run(ctx: Arc<Ctx>, opts: Opts) -> Result<()> {
         }
         Ok(())
     })();
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     res
 }

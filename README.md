@@ -97,13 +97,24 @@ A terminal app over the whole library, offline:
 | Screen | What it shows |
 |---|---|
 | **1 Ask** | Type a question (↑ for examples from `demo/questions.txt`). A gauge counts down to the deadline while claims stream in; each turns ✓ once checked against its page. Select a claim and the cited page opens on the right with the supporting lines lit; `h`/`l` steps through its citations. |
-| **2 Summary** | The corpus overview, then a summary per filing, built offline from the ledger (`python -m ledger summarise`); every point is ✓/? checked and opens its page. |
+| **2 Summary** | The corpus overview, then a summary per filing, built offline from the ledger (`python -m ledger summarise`); every point is ✓/? checked and opens its page, and contradictions between filings show as ⚠. |
 | **3 Ledger** | Live search over every extracted fact; each row opens its source page with the quote lit. ⚠ marks rows in a contradiction. |
 | **4 Conflicts** | Every cross-document contradiction, with both pages side by side. |
-| **5 Library** | All filings; flip through any page. |
+| **5 Library** | All filings; flip through any page. `a` adds PDFs (see below). |
 | **6 Eval** | Every tuning pass against the dense top-k baseline, and where the misses are. |
 
 `o` opens the real PDF at the page on screen; `?` lists all keys. Library warnings go to `data/tui.log` so they cannot tear the screen.
+
+### Your own PDFs
+
+```bash
+target/release/veritas open ~/Downloads/annual-reports/    # a folder, one file, or several; then the app opens on them
+target/release/veritas add  report.pdf --workspace data/workspaces/annual-reports   # add more later, no app
+```
+
+Or press `a` inside the app and drag a PDF or folder onto the terminal window (or paste or type a path; Tab completes). Digital and scanned PDFs both work: each page is routed on its own, and pages without a text layer are read with OCR. The files are copied into the workspace (`data/workspaces/<name>/corpus/`), so the originals can move. Then table facts, contradictions and the search index are rebuilt and the app reloads on the new set without restarting. Conversion is cached by file hash, so re-adding a file is free; the index rebuild takes about 50 s per 1,000 pages on the CPU.
+
+Each workspace is its own document set (`corpus/`, `pages.jsonl`, `facts.jsonl`, `index/`, `summary.json`); `--workspace DIR` points any command at one. The default workspace is `data/`.
 
 ## Headline latency targets
 

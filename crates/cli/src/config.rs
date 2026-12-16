@@ -43,6 +43,13 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Points the per-document-set paths at `dir` (corpus/, index/, summary.json).
+    pub fn at_workspace(&mut self, dir: &Path) {
+        self.index_dir = dir.join("index");
+        self.corpus_dir = dir.join("corpus");
+        self.summary_path = dir.join("summary.json");
+    }
+
     /// Reads `path` if it exists, otherwise defaults.
     pub fn load(path: &Path) -> Result<Config> {
         if path.exists() {

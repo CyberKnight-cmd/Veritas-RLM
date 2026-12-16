@@ -20,6 +20,9 @@ struct Cli {
     index: Option<PathBuf>,
     #[arg(long, global = true)]
     llm: Option<String>,
+    /// Folder holding one document set: corpus/, index/, summary.json (default: data/).
+    #[arg(long, global = true)]
+    workspace: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -56,6 +59,19 @@ enum Cmd {
     },
     /// Terminal app: ask with a live deadline, read cited pages, browse ledger, contradictions, library, eval.
     Tui,
+    /// Add PDFs (digital or scanned; files or folders) to the workspace and rebuild it.
+    Add {
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
+    /// Make a workspace from PDFs (files or folders), process them, then open the terminal app on it.
+    Open {
+        #[arg(required = true)]
+        paths: Vec<String>,
+        /// Workspace name under data/workspaces/ (default: the first file or folder's name).
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// HTTP/SSE API.
     Serve {
         #[arg(long, default_value_t = 7070)]
@@ -81,6 +97,27 @@ fn verifier(cfg: &Config) -> Option<Arc<Verifier>> {
     }
 }
 
+fn add(ws: &std::path::Path, paths: &[String]) -> Result<()> {
+    let sources: Vec<PathBuf> = paths.iter().map(|p| cli::add::expand(p)).collect();
+    println!("workspace {}", ws.display());
+    let r = cli::add::run(ws, &sources, |n| {
+        let label = cli::add::STAGES.iter().find(|(s, _)| *s == n.stage).map_or("", |(_, l)| l);
+        println!("  {label:<30} {}", n.text);
+    })?;
+    for s in &r.skipped {
+        println!("  could not read {s}");
+    }
+    println!("ready: {} pages ({} scanned) from {} files, {} facts, in {:.0}s", r.pages, r.scanned, r.files, r.facts, r.secs);
+    Ok(())
+}
+
+async fn tui(cfg: &Config) -> Result<()> {
+    let workspace = cli::add::workspace_of(&cfg.index_dir);
+    let opts = cli::tui::Opts { deadline_ms: cfg.deadline_ms, corpus: cfg.corpus_dir.clone(), eval: cfg.eval_dir.clone(), questions: "demo/questions.txt".into(), summary: cfg.summary_path.clone(), log: "data/tui.log".into(), workspace };
+    let ctx = Arc::new(context(cfg).await?);
+    tokio::task::spawn_blocking(move || cli::tui::run(ctx, opts)).await?
+}
+
 async fn context(cfg: &Config) -> Result<Ctx> {
     let engine = Arc::new(engine::Engine::open(&cfg.index_dir)?);
     let llm = LlmClient::new(&cfg.llm_url);
@@ -101,6 +138,9 @@ async fn main() -> Result<()> {
     }
     if let Some(l) = cli.llm {
         cfg.llm_url = l;
+    }
+    if let Some(w) = &cli.workspace {
+        cfg.at_workspace(w);
     }
     std::env::set_var("VERITAS_EMBED_CACHE", &cfg.embed_cache_dir);
 
@@ -147,10 +187,16 @@ async fn main() -> Result<()> {
             }
             println!("verified {} claims -> {}", claims.len(), out.display());
         }
-        Cmd::Tui => {
-            let opts = cli::tui::Opts { deadline_ms: cfg.deadline_ms, corpus: cfg.corpus_dir.clone(), eval: cfg.eval_dir.clone(), questions: "demo/questions.txt".into(), summary: cfg.summary_path.clone(), log: "data/tui.log".into() };
-            let ctx = Arc::new(context(&cfg).await?);
-            tokio::task::spawn_blocking(move || cli::tui::run(ctx, opts)).await??;
+        Cmd::Tui => tui(&cfg).await?,
+        Cmd::Add { paths } => add(&cli::add::workspace_of(&cfg.index_dir), &paths)?,
+        Cmd::Open { paths, name } => {
+            if cli.workspace.is_none() {
+                let first = cli::add::expand(&paths[0]);
+                let name = name.unwrap_or_else(|| first.file_stem().map_or("docs".into(), |n| n.to_string_lossy().into_owned()));
+                cfg.at_workspace(&PathBuf::from("data/workspaces").join(name));
+            }
+            add(&cli::add::workspace_of(&cfg.index_dir), &paths)?;
+            tui(&cfg).await?;
         }
         Cmd::Serve { port } => {
             let deadline = cfg.deadline_ms;

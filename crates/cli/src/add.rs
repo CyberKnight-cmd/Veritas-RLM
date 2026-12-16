@@ -1,0 +1,351 @@
+//! Add PDFs (digital or scanned) to a workspace: copy them in, read every page (OCR where there is no
+//! text layer), extract table facts, find contradictions and rebuild the index.
+use anyhow::{bail, Context, Result};
+use std::path::{Path, PathBuf};
+
+/// Splits what a user typed, pasted or drag-and-dropped into paths: quotes, `\ ` escapes,
+/// `file://` URIs (percent-encoded) and a leading `~` are all understood.
+pub fn parse_paths(input: &str) -> Vec<PathBuf> {
+    let input = input.trim();
+    // An unquoted path with spaces, typed by hand, is still one path.
+    if !input.contains(['\'', '"', '\\']) && expand(input).exists() {
+        return vec![expand(input)];
+    }
+    let (mut out, mut cur, mut quote, mut esc) = (Vec::new(), String::new(), None, false);
+    for ch in input.chars() {
+        match (esc, quote, ch) {
+            (true, _, _) => (cur.push(ch), esc = false).1,
+            (false, Some(q), _) if ch == q => quote = None,
+            (false, Some(_), _) => cur.push(ch),
+            (false, None, '\\') => esc = true,
+            (false, None, '\'' | '"') => quote = Some(ch),
+            (false, None, c) if c.is_whitespace() => out.extend((!cur.is_empty()).then(|| std::mem::take(&mut cur))),
+            (false, None, _) => cur.push(ch),
+        }
+    }
+    out.extend((!cur.is_empty()).then_some(cur));
+    out.iter().map(|t| expand(t)).collect()
+}
+
+/// `~` and `file://` (percent-encoded) to a plain path.
+pub fn expand(token: &str) -> PathBuf {
+    if let Some(uri) = token.strip_prefix("file://") {
+        return PathBuf::from(percent_decode(uri));
+    }
+    match token.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => PathBuf::from(format!("{}{rest}", std::env::var("HOME").unwrap_or_default())),
+        _ => PathBuf::from(token),
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(v)) => (out.push(v), i += 3).1,
+            (c, _) => (out.push(c), i += 1).1,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// What the add prompt accepts: at least one path, all of which exist.
+pub fn sources(input: &str) -> Result<Vec<PathBuf>, String> {
+    let paths = parse_paths(input);
+    if paths.is_empty() {
+        return Err("type, paste or drag in a PDF or a folder".into());
+    }
+    match paths.iter().find(|p| !p.exists()) {
+        Some(p) => Err(format!("not found: {}", p.display())),
+        None => Ok(paths),
+    }
+}
+
+/// Longest unambiguous completion of a partly typed path (directories end in `/`).
+pub fn complete(partial: &str) -> String {
+    let (dir, stem) = match partial.rfind('/') {
+        Some(i) => (&partial[..=i], &partial[i + 1..]),
+        None => ("", partial),
+    };
+    let listing = if dir.is_empty() { PathBuf::from(".") } else { expand(dir) };
+    let Ok(rd) = std::fs::read_dir(listing) else { return partial.into() };
+    let hits: Vec<(String, bool)> = rd
+        .flatten()
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path().is_dir())))
+        .filter(|(n, _)| n.starts_with(stem) && (stem.starts_with('.') || !n.starts_with('.')))
+        .collect();
+    match hits.as_slice() {
+        [] => partial.into(),
+        [(n, true)] => format!("{dir}{n}/"),
+        [(n, false)] => format!("{dir}{n}"),
+        _ => {
+            let first = &hits[0].0;
+            let len = hits.iter().map(|(n, _)| first.chars().zip(n.chars()).take_while(|(a, b)| a == b).count()).min().unwrap_or(0);
+            format!("{dir}{}", first.chars().take(len).collect::<String>())
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Copied {
+    pub added: Vec<PathBuf>,
+    pub already: usize,
+    pub not_pdf: usize,
+}
+
+/// Copies every PDF under `sources` (files or folders, searched recursively) into `corpus`.
+/// An identical file already there is skipped; a different file with the same name gets a `-2` suffix.
+pub fn copy_pdfs(sources: &[PathBuf], corpus: &Path) -> Result<Copied> {
+    let mut found = Vec::new();
+    let mut out = Copied::default();
+    for s in sources {
+        if !s.exists() {
+            bail!("{} not found", s.display());
+        }
+        walk(s, &mut found, &mut out.not_pdf)?;
+    }
+    std::fs::create_dir_all(corpus).with_context(|| format!("creating {}", corpus.display()))?;
+    'files: for src in found {
+        let bytes = std::fs::read(&src).with_context(|| format!("reading {}", src.display()))?;
+        let (stem, ext) = (src.file_stem().unwrap_or_default().to_string_lossy(), src.extension().unwrap_or_default().to_string_lossy());
+        for n in 1.. {
+            let dest = corpus.join(if n == 1 { format!("{stem}.{ext}") } else { format!("{stem}-{n}.{ext}") });
+            if !dest.exists() {
+                std::fs::write(&dest, &bytes).with_context(|| format!("copying to {}", dest.display()))?;
+                out.added.push(dest);
+                continue 'files;
+            }
+            if std::fs::read(&dest)? == bytes {
+                out.already += 1;
+                continue 'files;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn is_pdf(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+fn walk(p: &Path, found: &mut Vec<PathBuf>, not_pdf: &mut usize) -> Result<()> {
+    if p.is_dir() {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(p)?.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for e in entries.iter().filter(|e| !e.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))) {
+            walk(e, found, not_pdf)?;
+        }
+    } else if is_pdf(p) {
+        found.push(p.to_path_buf());
+    } else {
+        *not_pdf += 1;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stage {
+    Copy,
+    Read,
+    Facts,
+    Index,
+}
+
+pub const STAGES: [(Stage, &str); 4] =
+    [(Stage::Copy, "Copy PDFs"), (Stage::Read, "Read pages (OCR for scans)"), (Stage::Facts, "Table facts + contradictions"), (Stage::Index, "Build search index")];
+
+#[derive(Debug, Clone)]
+pub struct Note {
+    pub stage: Stage,
+    pub text: String,
+    /// Share of this stage done, when known.
+    pub frac: Option<f32>,
+}
+
+#[derive(Debug, Default)]
+pub struct Report {
+    pub copied: Copied,
+    pub files: usize,
+    pub pages: usize,
+    pub scanned: usize,
+    pub facts: usize,
+    /// Files ingest could not read, with the reason.
+    pub skipped: Vec<String>,
+    pub secs: f32,
+}
+
+/// The workspace a config points at: its index lives in `<workspace>/index`.
+pub fn workspace_of(index_dir: &Path) -> PathBuf {
+    index_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Copies `sources` into `<ws>/corpus` and rebuilds the workspace. Page conversion is cached by file
+/// hash, so only new PDFs are read; the index is rebuilt in full beside the old one, then swapped in.
+/// shortcut: full re-embed of the workspace (~50 s per 1,000 pages on CPU); add an embedding cache if workspaces grow past ~20k pages.
+pub fn run(ws: &Path, sources: &[PathBuf], mut note: impl FnMut(Note)) -> Result<Report> {
+    let t = std::time::Instant::now();
+    let say = |stage, text: String, frac| Note { stage, text, frac };
+    let corpus = ws.join("corpus");
+    let copied = copy_pdfs(sources, &corpus)?;
+    note(say(Stage::Copy, format!("{} new PDF(s), {} already here, {} non-PDF file(s) ignored", copied.added.len(), copied.already, copied.not_pdf), Some(1.0)));
+    let total = std::fs::read_dir(&corpus)?.flatten().filter(|e| is_pdf(&e.path())).count();
+    if total == 0 {
+        bail!("no PDFs found in {}", sources.iter().map(|s| s.display().to_string()).collect::<Vec<_>>().join(", "));
+    }
+    let mut report = Report { copied, ..Default::default() };
+    let pages = ws.join("pages.jsonl");
+    note(say(Stage::Read, format!("reading {total} PDF(s)"), Some(0.0)));
+    python(&["-m", "ingest", "--corpus", &s(&corpus), "--out", &s(&pages), "--cache", "data/cache-ocr", "--workers", "4"], |line| {
+        if let Some((k, n, msg)) = ingest_progress(line) {
+            report.files += 1;
+            if let Some((p, sc)) = msg.split_once(": ").and_then(|(_, r)| r.split_once(" pages (")) {
+                report.pages += p.parse::<usize>().unwrap_or(0);
+                report.scanned += sc.trim_end_matches(" scanned)").parse::<usize>().unwrap_or(0);
+            }
+            note(say(Stage::Read, msg, Some(k as f32 / n as f32)));
+        } else if let Some(skip) = line.strip_prefix("skip ") {
+            report.skipped.push(skip.to_string());
+            note(say(Stage::Read, format!("could not read {skip}"), None));
+        }
+    })?;
+    note(say(Stage::Facts, "extracting table facts".into(), Some(0.0)));
+    let tables = ws.join("facts.tables.jsonl");
+    python(&["-m", "ledger", "tables", "--pages", &s(&pages), "--out", &s(&tables)], |_| {})?;
+    // Narrative facts, when a background extraction has produced some, ride along.
+    let facts = ws.join("facts.jsonl");
+    let mut merged = std::fs::read(&tables)?;
+    if let Ok(llm) = std::fs::read(ws.join("facts.llm.jsonl")) {
+        merged.extend(llm);
+    }
+    report.facts = merged.iter().filter(|&&b| b == b'\n').count();
+    std::fs::write(&facts, merged)?;
+    note(say(Stage::Facts, format!("{} facts; checking for contradictions", report.facts), Some(0.6)));
+    python(&["-m", "ledger", "contradictions", "--facts", &s(&facts), "--out", &s(&ws.join("contradictions.jsonl"))], |_| {})?;
+    note(say(Stage::Facts, format!("{} facts", report.facts), Some(1.0)));
+    note(say(Stage::Index, format!("embedding {} pages", report.pages), None));
+    let (index, fresh, old) = (ws.join("index"), ws.join("index.new"), ws.join("index.old"));
+    for d in [&fresh, &old] {
+        if d.exists() {
+            std::fs::remove_dir_all(d)?;
+        }
+    }
+    engine::Engine::build(&pages, Some(&facts), &fresh)?;
+    // An open engine keeps reading the old files through its handles, so swap by rename, never in place.
+    if index.exists() {
+        std::fs::rename(&index, &old)?;
+    }
+    std::fs::rename(&fresh, &index)?;
+    note(say(Stage::Index, "ready".into(), Some(1.0)));
+    report.secs = t.elapsed().as_secs_f32();
+    Ok(report)
+}
+
+fn s(p: &Path) -> String {
+    p.display().to_string()
+}
+
+/// Runs an offline Python step (`uv run --no-sync python …` from the repo root), handing each stderr line to `line`.
+fn python(args: &[&str], mut line: impl FnMut(&str)) -> Result<()> {
+    use std::io::BufRead;
+    let mut child = std::process::Command::new("uv")
+        .args(["run", "--no-sync", "python"])
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("running the Python tools needs `uv` on PATH, started from the Veritas-RLM folder")?;
+    let mut tail = Vec::new();
+    for l in std::io::BufReader::new(child.stderr.take().expect("piped")).lines() {
+        let l = l?;
+        line(&l);
+        tail.push(l);
+        if tail.len() > 5 {
+            tail.remove(0);
+        }
+    }
+    if !child.wait()?.success() {
+        bail!("python {} failed: {}", args[..2.min(args.len())].join(" "), tail.join(" | "));
+    }
+    Ok(())
+}
+
+/// One line of `python -m ingest` progress: `[3/10] name.pdf: 120 pages (4 scanned)`.
+pub fn ingest_progress(line: &str) -> Option<(usize, usize, String)> {
+    let (counts, rest) = line.strip_prefix('[')?.split_once("] ")?;
+    let (k, n) = counts.split_once('/')?;
+    Some((k.parse().ok()?, n.parse().ok()?, rest.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_and_dropped_paths_are_understood() {
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(parse_paths("  '/tmp/a b.pdf'\n"), [PathBuf::from("/tmp/a b.pdf")]);
+        assert_eq!(parse_paths(r"/tmp/a\ b.pdf"), [PathBuf::from("/tmp/a b.pdf")]);
+        assert_eq!(parse_paths("file:///tmp/a%20b.pdf"), [PathBuf::from("/tmp/a b.pdf")]);
+        assert_eq!(parse_paths("\"~/x.pdf\""), [PathBuf::from(format!("{home}/x.pdf"))]);
+        assert_eq!(parse_paths("'/a.pdf' '/b c.pdf'"), [PathBuf::from("/a.pdf"), PathBuf::from("/b c.pdf")]);
+        assert!(parse_paths("   ").is_empty());
+    }
+
+    #[test]
+    fn folders_are_searched_and_duplicates_skipped() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("in");
+        std::fs::create_dir_all(src.join("nested")).unwrap();
+        std::fs::write(src.join("nested/x.PDF"), b"%PDF x").unwrap();
+        std::fs::write(src.join("y.pdf"), b"%PDF y").unwrap();
+        std::fs::write(src.join("notes.txt"), b"hi").unwrap();
+        let corpus = t.path().join("ws/corpus");
+        let first = copy_pdfs(&[src.clone()], &corpus).unwrap();
+        assert_eq!((first.added.len(), first.already, first.not_pdf), (2, 0, 1));
+        assert!(corpus.join("x.PDF").exists() && corpus.join("y.pdf").exists());
+        let again = copy_pdfs(&[src.clone()], &corpus).unwrap();
+        assert_eq!((again.added.len(), again.already), (0, 2), "re-adding the same files copies nothing");
+        let other = t.path().join("other/y.pdf");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, b"%PDF different").unwrap();
+        let clash = copy_pdfs(&[other], &corpus).unwrap();
+        assert_eq!(clash.added, [corpus.join("y-2.pdf")]);
+    }
+
+    #[test]
+    fn a_missing_path_is_an_error_naming_it() {
+        let e = copy_pdfs(&[PathBuf::from("/no/such/file.pdf")], Path::new("/tmp/unused")).unwrap_err();
+        assert!(e.to_string().contains("/no/such/file.pdf"));
+    }
+
+    #[test]
+    fn tab_completes_to_the_common_prefix() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join("reports-2024")).unwrap();
+        std::fs::create_dir(t.path().join("reports-2025")).unwrap();
+        std::fs::write(t.path().join("summary.pdf"), b"").unwrap();
+        let base = t.path().display().to_string();
+        assert_eq!(complete(&format!("{base}/rep")), format!("{base}/reports-202"));
+        assert_eq!(complete(&format!("{base}/su")), format!("{base}/summary.pdf"));
+        assert_eq!(complete(&format!("{base}/reports-2024")), format!("{base}/reports-2024/"));
+        assert_eq!(complete(&format!("{base}/zzz")), format!("{base}/zzz"));
+    }
+
+    #[test]
+    fn prompt_input_is_checked_before_anything_runs() {
+        assert_eq!(sources("  "), Err("type, paste or drag in a PDF or a folder".to_string()));
+        assert_eq!(sources("'/no/such.pdf'"), Err("not found: /no/such.pdf".to_string()));
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("a b.pdf");
+        std::fs::write(&p, b"%PDF").unwrap();
+        assert_eq!(sources(&format!("'{}'", p.display())), Ok(vec![p]));
+    }
+
+    #[test]
+    fn ingest_progress_lines_parse() {
+        assert_eq!(ingest_progress("[3/10] budget.pdf: 120 pages (4 scanned)"), Some((3, 10, "budget.pdf: 120 pages (4 scanned)".into())));
+        assert_eq!(ingest_progress("some warning"), None);
+    }
+}
