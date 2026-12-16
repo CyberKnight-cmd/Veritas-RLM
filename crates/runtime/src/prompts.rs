@@ -15,8 +15,7 @@ except, notwithstanding, subject to). If nothing is relevant, return an empty li
 
 pub const SYNTHESIS: &str = "Answer the question using only the facts and page excerpts given. Never do arithmetic \
 yourself: write every calculation as {= expression} using the figures as numbers, e.g. {= 4200 - 3800} or \
-{= 6560 / 8213 * 100}, and it will be computed exactly. The first claim is the direct answer; write at most 3 \
-claims in total. Write one JSON object per line and \
+{= 6560 / 8213 * 100}, and it will be computed exactly. Write one JSON object per line and \
 nothing else: {\"text\": \"<one atomic claim>\", \"page_ids\": [\"<page_id>\"]}. Cite only page_ids that appear \
 next to the facts you used. Keep exact numbers, units, dates and qualifiers. Mention any disagreement between \
 documents as its own claim citing both pages.";
