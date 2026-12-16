@@ -5,12 +5,14 @@ version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+fastembed = "7.8"
 memmap2 = "0.9"
 rayon = "1"
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 tantivy = "0.27"
+usearch = "2.26"
 
 [dev-dependencies]
 tempfile.workspace = true
