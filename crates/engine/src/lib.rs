@@ -1,8 +1,14 @@
 mod dense;
+mod engine;
+mod facts;
 pub mod lexical;
+mod rrf;
 mod store;
 mod types;
 pub use dense::{Dense, Embedder};
+pub use engine::{BuildStats, Engine};
+pub use facts::FactsIndex;
 pub use lexical::Lexical;
+pub use rrf::rrf;
 pub use store::PageStore;
 pub use types::*;
