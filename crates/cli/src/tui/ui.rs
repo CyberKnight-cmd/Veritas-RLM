@@ -68,6 +68,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     header(f, head, app);
     match app.tab {
         Tab::Ask => ask(f, body, app),
+        Tab::Summary => summary(f, body, app),
         Tab::Ledger => ledger(f, body, app),
         Tab::Conflicts => conflicts(f, body, app),
         Tab::Library => library(f, body, app),
@@ -112,8 +113,9 @@ fn footer(f: &mut Frame, area: Rect, app: &App) {
         (Mode::Insert, Tab::Ask) => &[("⏎", "ask"), ("↑↓", "examples/history"), ("esc", "browse"), ("tab", "next tab")],
         (Mode::Insert, _) => &[("type", "filter"), ("↑↓", "select"), ("⏎/esc", "browse")],
         (Mode::Normal, Tab::Ask) => &[("j/k", "claim"), ("h/l", "citation"), ("o", "open PDF"), ("⏎", "new question"), ("+/-", "deadline"), ("?", "help"), ("q", "quit")],
+        (Mode::Normal, Tab::Summary) => &[("j/k", "filing"), ("h/l", "point"), ("J/K", "scroll page"), ("o", "open PDF"), ("?", "help")],
         (Mode::Normal, Tab::Library) => &[("j/k", "document"), ("h/l", "page"), ("[ ]", "±10 pages"), ("/", "filter"), ("o", "open PDF"), ("?", "help")],
-        (Mode::Normal, Tab::Eval) => &[("j/k", "pass"), ("1-5", "tabs"), ("?", "help"), ("q", "quit")],
+        (Mode::Normal, Tab::Eval) => &[("j/k", "pass"), ("1-6", "tabs"), ("?", "help"), ("q", "quit")],
         (Mode::Normal, _) => &[("j/k", "select"), ("J/K", "scroll page"), ("/", "search"), ("o", "open PDF"), ("?", "help"), ("q", "quit")],
     };
     let mut spans = vec![badge, Span::raw(" ")];
@@ -297,6 +299,67 @@ fn claims(f: &mut Frame, area: Rect, app: &mut App) {
     f.render_stateful_widget(list, area, &mut st);
 }
 
+fn summary(f: &mut Frame, area: Rect, app: &mut App) {
+    let Some(sm) = &app.summary else {
+        let msg = vec![
+            Line::raw(""),
+            Line::raw("No corpus summary yet.").bold(),
+            Line::raw(""),
+            Line::raw("It is built offline from the fact ledger, one pass per filing, every point checked against its pages:").fg(MUTED),
+            Line::raw("uv run python -m ledger summarise --facts data/facts.jsonl --contradictions data/contradictions.jsonl --out data/summary.json").fg(ACCENT),
+        ];
+        f.render_widget(Paragraph::new(msg).alignment(Alignment::Center).wrap(Wrap { trim: true }).block(panel("Summary", true)), area);
+        return;
+    };
+    let secs = sm.sections();
+    let [left, mid, right] = Layout::horizontal([Constraint::Percentage(24), Constraint::Percentage(38), Constraint::Percentage(38)]).areas(area);
+    let w = left.width.saturating_sub(12) as usize;
+    let items: Vec<ListItem> = secs
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let ok = x.bullets.iter().filter(|b| b.verdict == Verdict::Verified).count();
+            let mut t: String = x.title.chars().take(w).collect();
+            if x.title.chars().count() > w {
+                t.push('…');
+            }
+            let name = if i == 0 { Span::raw(t).bold().fg(PURPLE) } else { Span::raw(t) };
+            ListItem::new(Line::from(vec![name, Span::raw(format!("  ✓{ok}/{}", x.bullets.len())).fg(MUTED)]))
+        })
+        .collect();
+    let title = format!("Summary · {} pages · {} facts", thousands(sm.page_count), thousands(sm.fact_count));
+    let mut st = ListState::default().with_selected(Some(app.sec_sel.min(secs.len().saturating_sub(1))));
+    f.render_stateful_widget(List::new(items).block(panel(&title, true).title_bottom(Line::raw(format!(" built {} ", sm.generated_at.get(..16).unwrap_or(&sm.generated_at))).fg(MUTED))).highlight_style(Style::new().bg(SEL_BG).fg(ACCENT)).highlight_symbol("▌"), left, &mut st);
+    let Some(sec) = secs.get(app.sec_sel) else { return };
+    let block = panel(&sec.title, false);
+    let width = block.inner(mid).width.saturating_sub(4) as usize;
+    let items: Vec<ListItem> = sec
+        .bullets
+        .iter()
+        .map(|b| {
+            let (mark, color) = if b.verdict == Verdict::Verified { ("✓", GREEN) } else { ("?", YELLOW) };
+            let mut lines: Vec<Line> = wrap(&b.text, width)
+                .into_iter()
+                .enumerate()
+                .map(|(j, l)| Line::from(vec![Span::raw(if j == 0 { format!("{mark} ") } else { "  ".into() }).fg(color).bold(), Span::raw(l)]))
+                .collect();
+            let mut cites = vec![Span::raw("  ↳ ").fg(MUTED), Span::raw(b.page_ids.iter().take(3).cloned().collect::<Vec<_>>().join("  ")).fg(ACCENT)];
+            if b.page_ids.len() > 3 {
+                cites.push(Span::raw(format!("  +{}", b.page_ids.len() - 3)).fg(MUTED));
+            }
+            if let Some(sc) = b.score {
+                cites.push(Span::raw(format!("  support {sc:.2}")).fg(MUTED));
+            }
+            lines.push(Line::from(cites));
+            lines.push(Line::raw(""));
+            ListItem::new(lines)
+        })
+        .collect();
+    let mut st = ListState::default().with_selected((!sec.bullets.is_empty()).then_some(app.bullet_sel));
+    f.render_stateful_widget(List::new(items).block(block).highlight_style(Style::new().bg(SEL_BG)).highlight_symbol("▌"), mid, &mut st);
+    viewer(f, right, &app.viewer, "Source", "o PDF", false);
+}
+
 fn ledger(f: &mut Frame, area: Rect, app: &mut App) {
     let [left, right] = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).areas(area);
     let [inp, tbl] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(left);
@@ -430,13 +493,13 @@ fn eval(f: &mut Frame, area: Rect, app: &mut App) {
 
 fn help(f: &mut Frame) {
     let rows = [
-        ("Tab / 1-5", "switch screen"),
+        ("Tab / 1-6", "switch screen"),
         ("i  /", "type a question, search or filter"),
         ("⏎", "ask (Ask) · back to browsing (others)"),
         ("↑ ↓ in the box", "example questions and history"),
         ("esc", "stop typing, browse results"),
         ("j k  ↑ ↓", "select claim, fact, contradiction, document"),
-        ("h l  ← →", "next citation · next page"),
+        ("h l  ← →", "next citation · summary point · page"),
         ("[ ]", "jump 10 pages"),
         ("J K  PgUp PgDn  wheel", "scroll the page"),
         ("g", "back to the top of the page"),

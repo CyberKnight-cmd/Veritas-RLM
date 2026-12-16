@@ -14,7 +14,17 @@ fn terms(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Up to three line indexes of `text` sharing the most terms with `needle` (numbers count triple), in page order.
+/// Figures identify a line; words and years (on every header row) only hint at it.
+fn weight(term: &str) -> usize {
+    let year = term.len() == 4 && (term.starts_with("19") || term.starts_with("20")) && term.chars().all(|c| c.is_ascii_digit());
+    if !year && term.chars().any(|c| c.is_ascii_digit()) {
+        3
+    } else {
+        1
+    }
+}
+
+/// Up to three line indexes of `text` sharing the most terms with `needle` (figures count triple), in page order.
 pub fn best_lines(text: &str, needle: &str) -> Vec<usize> {
     let mut want = terms(needle);
     want.sort();
@@ -24,7 +34,7 @@ pub fn best_lines(text: &str, needle: &str) -> Vec<usize> {
         .enumerate()
         .map(|(i, l)| {
             let have = terms(l);
-            let s = want.iter().filter(|w| have.contains(w)).map(|w| if w.chars().any(|c| c.is_ascii_digit()) { 3 } else { 1 }).sum();
+            let s = want.iter().filter(|w| have.contains(w)).map(|w| weight(w)).sum();
             (i, s)
         })
         .collect();
@@ -58,6 +68,12 @@ mod tests {
     #[test]
     fn no_overlap_highlights_nothing() {
         assert!(best_lines(PAGE, "The weather was mild").is_empty());
+    }
+
+    #[test]
+    fn years_alone_do_not_pull_the_highlight_to_a_header_row() {
+        let page = "Year ended December 31, (Millions) 2022 2021\nNet income 5,791 5,929\nPurchases of property, plant and equipment (PP&E) $ (1,749) $ (1,603)";
+        assert_eq!(best_lines(page, "Purchases of PP&E were $1,749 million in 2022 versus $1,603 million in 2021."), vec![2]);
     }
 
     #[test]

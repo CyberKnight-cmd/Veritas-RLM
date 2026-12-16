@@ -17,13 +17,14 @@ pub enum Msg {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Ask,
+    Summary,
     Ledger,
     Conflicts,
     Library,
     Eval,
 }
 
-pub const TABS: [(Tab, &str); 5] = [(Tab::Ask, "Ask"), (Tab::Ledger, "Ledger"), (Tab::Conflicts, "Conflicts"), (Tab::Library, "Library"), (Tab::Eval, "Eval")];
+pub const TABS: [(Tab, &str); 6] = [(Tab::Ask, "Ask"), (Tab::Summary, "Summary"), (Tab::Ledger, "Ledger"), (Tab::Conflicts, "Conflicts"), (Tab::Library, "Library"), (Tab::Eval, "Eval")];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -115,6 +116,37 @@ impl Viewer {
     }
 }
 
+/// `summary.json` (contracts/summary.schema.json) from `python -m ledger summarise`.
+#[derive(serde::Deserialize)]
+pub struct Summary {
+    pub generated_at: String,
+    pub page_count: u64,
+    pub fact_count: u64,
+    pub corpus: Section,
+    pub documents: Vec<Section>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct Section {
+    pub title: String,
+    pub bullets: Vec<Bullet>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct Bullet {
+    pub text: String,
+    pub page_ids: Vec<PageId>,
+    pub verdict: runtime::answer::Verdict,
+    pub score: Option<f32>,
+}
+
+impl Summary {
+    /// The corpus overview first, then each filing that has bullets.
+    pub fn sections(&self) -> Vec<&Section> {
+        std::iter::once(&self.corpus).chain(self.documents.iter().filter(|d| !d.bullets.is_empty())).collect()
+    }
+}
+
 pub struct Doc {
     pub id: String,
     pub title: String,
@@ -142,6 +174,10 @@ pub struct App {
     pub run: Option<Run>,
     pub claim_sel: usize,
     pub cite_sel: usize,
+    // Summary
+    pub summary: Option<Summary>,
+    pub sec_sel: usize,
+    pub bullet_sel: usize,
     // Ledger
     pub query: String,
     pub facts: Vec<Fact>,
@@ -167,6 +203,7 @@ pub struct Opts {
     pub corpus: PathBuf,
     pub eval: PathBuf,
     pub questions: PathBuf,
+    pub summary: PathBuf,
     /// Where stderr goes while the screen is up.
     pub log: PathBuf,
 }
@@ -209,6 +246,9 @@ impl App {
             stats: ctx.engine.stats(),
             docs: load_docs(&ctx),
             passes: load_passes(&opts.eval),
+            summary: std::fs::read(&opts.summary).ok().and_then(|b| serde_json::from_slice(&b).ok()),
+            sec_sel: 0,
+            bullet_sel: 0,
             ctx,
             rt,
             tx,
@@ -306,6 +346,10 @@ impl App {
                 let (id, text) = c.map_or((None, ""), |c| (c.page_ids.get(self.cite_sel).map(String::as_str), c.text.as_str()));
                 self.viewer.show(&ctx, id, text);
             }
+            Tab::Summary => {
+                let b = self.summary.as_ref().and_then(|s| s.sections().get(self.sec_sel).and_then(|x| x.bullets.get(self.bullet_sel)));
+                self.viewer.show(&ctx, b.and_then(|b| b.page_ids.first()).map(String::as_str), b.map_or("", |b| b.text.as_str()));
+            }
             Tab::Ledger => {
                 let f = self.facts.get(self.fact_sel);
                 self.viewer.show(&ctx, f.map(|f| f.page_id.as_str()), f.map_or("", |f| f.quote.as_str()));
@@ -326,6 +370,7 @@ impl App {
     fn list_len(&self) -> usize {
         match self.tab {
             Tab::Ask => self.run.as_ref().map_or(0, |r| r.claims.len()),
+            Tab::Summary => self.summary.as_ref().map_or(0, |s| s.sections().len()),
             Tab::Ledger => self.facts.len(),
             Tab::Conflicts => self.pairs.len(),
             Tab::Library => self.shown_docs().len(),
@@ -336,6 +381,7 @@ impl App {
     fn sel_mut(&mut self) -> &mut usize {
         match self.tab {
             Tab::Ask => &mut self.claim_sel,
+            Tab::Summary => &mut self.sec_sel,
             Tab::Ledger => &mut self.fact_sel,
             Tab::Conflicts => &mut self.pair_sel,
             Tab::Library => &mut self.doc_sel,
@@ -351,19 +397,23 @@ impl App {
         let s = self.sel_mut();
         *s = (*s as isize + d).clamp(0, n as isize - 1) as usize;
         self.cite_sel = 0;
-        if self.tab == Tab::Library {
-            self.page_sel = 0;
-        }
+        self.page_sel = 0;
+        self.bullet_sel = 0;
     }
 
-    /// ←/→: next citation of the selected claim, or next page of the selected document.
+    /// ←/→: next citation of the selected claim, next summary bullet, or next page of the selected document.
     fn step(&mut self, d: isize) {
         let n = match self.tab {
             Tab::Ask => self.run.as_ref().and_then(|r| r.claims.get(self.claim_sel)).map_or(0, |c| c.page_ids.len()),
+            Tab::Summary => self.summary.as_ref().and_then(|s| s.sections().get(self.sec_sel).map(|x| x.bullets.len())).unwrap_or(0),
             Tab::Library => self.shown_docs().get(self.doc_sel).map_or(0, |d| d.pages.len()),
             _ => 0,
         };
-        let s = if self.tab == Tab::Ask { &mut self.cite_sel } else { &mut self.page_sel };
+        let s = match self.tab {
+            Tab::Ask => &mut self.cite_sel,
+            Tab::Summary => &mut self.bullet_sel,
+            _ => &mut self.page_sel,
+        };
         if n > 0 {
             *s = (*s as isize + d).rem_euclid(n as isize) as usize;
         }
@@ -507,8 +557,8 @@ impl App {
         match k.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.help = true,
-            KeyCode::Char(c @ '1'..='5') => self.goto(c as usize - '1' as usize),
-            KeyCode::Char('/') | KeyCode::Char('i') if self.tab != Tab::Conflicts && self.tab != Tab::Eval => self.mode = Mode::Insert,
+            KeyCode::Char(c @ '1'..='6') => self.goto(c as usize - '1' as usize),
+            KeyCode::Char('/') | KeyCode::Char('i') if matches!(self.tab, Tab::Ask | Tab::Ledger | Tab::Library) => self.mode = Mode::Insert,
             KeyCode::Char('j') | KeyCode::Down => self.move_sel(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_sel(-1),
             KeyCode::Char('l') | KeyCode::Right => self.step(1),
@@ -537,6 +587,17 @@ impl App {
 mod tests {
     use super::*;
     use runtime::answer::{Timings, Verdict};
+
+    #[test]
+    fn summary_reads_the_contract_and_lists_the_overview_first() {
+        let b = r#"{"text": "x", "fact_ids": ["f"], "page_ids": ["d:p1"], "verdict": "verified", "score": 0.9}"#;
+        let json = format!(r#"{{"generated_at": "t", "page_count": 1, "fact_count": 1, "corpus": {{"title": "Across all filings", "bullets": [{b}]}},
+            "documents": [{{"doc_id": "d", "title": "D", "bullets": [{b}]}}, {{"doc_id": "e", "title": "E", "bullets": []}}]}}"#);
+        let s: Summary = serde_json::from_str(&json).unwrap();
+        let titles: Vec<&str> = s.sections().iter().map(|x| x.title.as_str()).collect();
+        assert_eq!(titles, ["Across all filings", "D"]);
+        assert_eq!(s.corpus.bullets[0].verdict, Verdict::Verified);
+    }
 
     #[test]
     fn verdicts_land_on_the_claim_they_name() {

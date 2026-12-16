@@ -97,10 +97,11 @@ A terminal app over the whole library, offline:
 | Screen | What it shows |
 |---|---|
 | **1 Ask** | Type a question (↑ for examples from `demo/questions.txt`). A gauge counts down to the deadline while claims stream in; each turns ✓ once checked against its page. Select a claim and the cited page opens on the right with the supporting lines lit; `h`/`l` steps through its citations. |
-| **2 Ledger** | Live search over every extracted fact; each row opens its source page with the quote lit. ⚠ marks rows in a contradiction. |
-| **3 Conflicts** | Every cross-document contradiction, with both pages side by side. |
-| **4 Library** | All filings; flip through any page. |
-| **5 Eval** | Every tuning pass against the dense top-k baseline, and where the misses are. |
+| **2 Summary** | The corpus overview, then a summary per filing, built offline from the ledger (`python -m ledger summarise`); every point is ✓/? checked and opens its page. |
+| **3 Ledger** | Live search over every extracted fact; each row opens its source page with the quote lit. ⚠ marks rows in a contradiction. |
+| **4 Conflicts** | Every cross-document contradiction, with both pages side by side. |
+| **5 Library** | All filings; flip through any page. |
+| **6 Eval** | Every tuning pass against the dense top-k baseline, and where the misses are. |
 
 `o` opens the real PDF at the page on screen; `?` lists all keys. Library warnings go to `data/tui.log` so they cannot tear the screen.
 

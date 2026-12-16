@@ -148,7 +148,7 @@ async fn main() -> Result<()> {
             println!("verified {} claims -> {}", claims.len(), out.display());
         }
         Cmd::Tui => {
-            let opts = cli::tui::Opts { deadline_ms: cfg.deadline_ms, corpus: cfg.corpus_dir.clone(), eval: cfg.eval_dir.clone(), questions: "demo/questions.txt".into(), log: "data/tui.log".into() };
+            let opts = cli::tui::Opts { deadline_ms: cfg.deadline_ms, corpus: cfg.corpus_dir.clone(), eval: cfg.eval_dir.clone(), questions: "demo/questions.txt".into(), summary: cfg.summary_path.clone(), log: "data/tui.log".into() };
             let ctx = Arc::new(context(&cfg).await?);
             tokio::task::spawn_blocking(move || cli::tui::run(ctx, opts)).await??;
         }
