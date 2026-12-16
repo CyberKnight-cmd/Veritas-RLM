@@ -175,9 +175,11 @@ impl Verifier {
 const STOP: [&str; 20] = ["with", "were", "that", "from", "this", "have", "been", "which", "their", "they", "period", "ending",
     "year", "years", "fiscal", "million", "billion", "thousand", "thousands", "company"];
 
-/// Figures in `s` other than years, commas dropped ("(27,819)" -> "27819").
+/// Figures in `s` other than years, commas dropped ("(27,819)" -> "27819"). Fiscal years ("2026-27") are years.
 fn figures(s: &str) -> Vec<String> {
-    s.split(|ch: char| !(ch.is_ascii_digit() || ch == ',' || ch == '.'))
+    static FY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(19|20)\d\d[-–/](\d\d){1,2}\b").expect("static"));
+    FY.replace_all(s, " ")
+        .split(|ch: char| !(ch.is_ascii_digit() || ch == ',' || ch == '.'))
         .map(|t| t.trim_matches(|ch| ch == ',' || ch == '.').replace(',', ""))
         .filter(|t| t.starts_with(|ch: char| ch.is_ascii_digit()))
         .filter(|t| !(t.len() == 4 && (t.starts_with("19") || t.starts_with("20"))))
@@ -194,7 +196,11 @@ pub fn figures_on_page(claim: &str, pages: &[impl AsRef<str>]) -> bool {
     let (nums, cw) = (figures(claim), words(claim));
     !nums.is_empty()
         && nums.iter().all(|n| {
-            pages.iter().flat_map(|p| p.as_ref().lines()).any(|l| figures(l).contains(n) && !words(l).is_disjoint(&cw))
+            pages.iter().any(|p| {
+                let lines: Vec<&str> = p.as_ref().lines().collect();
+                // A table row's figures may wrap onto the line below its label.
+                (0..lines.len()).any(|i| figures(lines[i]).contains(n) && lines[i.saturating_sub(1)..=i].iter().any(|l| !words(l).is_disjoint(&cw)))
+            })
         })
 }
 
@@ -220,6 +226,13 @@ mod tests {
     fn every_figure_must_be_found() {
         assert!(!figures_on_page("Total square footage was 38,658 and stores were 1,300.", &[BESTBUY]));
         assert!(!figures_on_page("Capital expenditure was 1,600.", &["Capital expenditure (1,577)"]));
+    }
+
+    #[test]
+    fn fiscal_years_are_years_and_a_row_may_wrap_onto_the_next_line() {
+        let page = "Fiscal Deficit 1574431 1568936 1558492 1695768\n(4.8) (4.4) (4.4) (4.3)\nRevenue Deficit 564296";
+        assert!(figures_on_page("The fiscal deficit for 2026-27 (Budget Estimates) is ₹1695768 crore, which is 4.3% of GDP.", &[page]));
+        assert!(!figures_on_page("The fiscal deficit for 2026-27 is 4.9% of GDP.", &[page]));
     }
 
     #[test]
