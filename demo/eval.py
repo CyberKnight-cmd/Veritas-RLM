@@ -46,7 +46,15 @@ def numeric_match(answer: str, gold: str) -> bool | None:
     if not g:
         return None
     target = g[0]
-    return any(abs(a - target) <= 0.01 * abs(target) + 1e-9 for a in numbers(answer))
+    cands = numbers(answer)
+    # A percentage on one side and a ratio on the other ("79.81%" vs gold "0.8") is the same answer.
+    if ("%" in answer) != ("%" in gold):
+        scale = 0.01 if "%" in answer else 100.0
+        cands += [a * scale for a in cands]
+    # 1 % tolerance, plus rounding of the gold's last shown decimal (0.8 covers 0.7981).
+    decimals = len(gold.split(".")[-1].rstrip("%").strip()) if "." in gold else 0
+    tol = max(0.01 * abs(target), 0.5 * 10 ** -decimals if decimals else 0)
+    return any(abs(a - target) <= tol + 1e-9 for a in cands)
 
 
 def _post(url: str, body: dict, timeout: float = 120) -> dict:
@@ -197,7 +205,19 @@ def main() -> None:
     ap.add_argument("--deadline-ms", type=int, default=20000)
     ap.add_argument("--out", type=Path, default=Path("data/eval/results.jsonl"))
     ap.add_argument("--rerun-baseline", action="store_true", help="re-run only baseline rows that errored")
+    ap.add_argument("--rejudge", action="store_true", help="re-score stored answers (both systems) with the current judge")
     a = ap.parse_args()
+    if a.rejudge:
+        qs = {q["financebench_id"]: q for q in map(json.loads, QUESTIONS.open())}
+        rows = [json.loads(l) for l in a.out.open()]
+        for row in rows:
+            for sys_ in ("veritas", "baseline"):
+                row[sys_]["correct"] = judge(a.llm, qs[row["id"]], row[sys_]["answer"])
+        a.out.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        s = summarise(rows)
+        a.out.with_suffix(".summary.json").write_text(json.dumps(s, indent=2))
+        print(f"rejudged {len(rows)}: veritas {s['veritas']['correct']}, baseline {s['baseline']['correct']}")
+        return
     if a.rerun_baseline:
         rerun_baseline(a)
         return

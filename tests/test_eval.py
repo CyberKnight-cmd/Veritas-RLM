@@ -53,3 +53,9 @@ def test_summary_counts_verified_claims():
     b = {"correct": False, "cite_hit": False, "retr_hit": False, "wall_ms": 3000}
     s = summarise([{"veritas": v, "baseline": b}])
     assert s["veritas"]["claims"] == 3 and s["veritas"]["claims_verified"] == 2
+
+
+def test_numeric_match_percent_vs_ratio():
+    assert numeric_match("Coca-Cola's FY2022 dividend payout ratio is 79.81%.", "0.8")
+    assert numeric_match("The ratio is 0.66", "66%")
+    assert numeric_match("It is 40%", "0.4") and not numeric_match("It is 40", "0.4")
