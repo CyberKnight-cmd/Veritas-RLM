@@ -147,7 +147,7 @@ async fn main() -> Result<()> {
         }
         Cmd::Serve { port } => {
             let deadline = cfg.deadline_ms;
-            let dirs = cli::serve::Dirs { corpus: cfg.corpus_dir.clone(), eval: cfg.eval_dir.clone() };
+            let dirs = cli::serve::Dirs { corpus: cfg.corpus_dir.clone(), eval: cfg.eval_dir.clone(), summary: cfg.summary_path.clone() };
             let app = cli::serve::app(Arc::new(context(&cfg).await?), deadline, dirs);
             let l = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
             println!("veritas serve on http://127.0.0.1:{port}");

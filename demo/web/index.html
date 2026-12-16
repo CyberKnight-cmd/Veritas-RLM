@@ -113,12 +113,26 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
   <div class="stats" id="stats"></div>
 </header>
 <nav>
+  <button data-tab="summary">Summary</button>
   <button data-tab="ask" class="on">Ask</button>
   <button data-tab="contra">Contradictions</button>
   <button data-tab="eval">Ours vs chunk-and-summarise</button>
   <button data-tab="how">How it works</button>
 </nav>
 <main>
+  <section id="summary">
+    <div class="panel" style="margin-bottom:16px">
+      <h2 id="sumTitle">Across all filings</h2>
+      <p class="muted small" id="sumMeta" style="margin-top:0"></p>
+      <div id="sumCorpus"><div class="empty">Loading…</div></div>
+    </div>
+    <div class="panel">
+      <h2>Per filing</h2>
+      <input id="sumFilter" placeholder="Filter filings, e.g. 3m, pepsico 2022" style="width:100%;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);margin-bottom:8px">
+      <div id="sumDocs"></div>
+    </div>
+  </section>
+
   <section id="ask" class="on">
     <div class="panel">
       <div class="askbar">
@@ -225,6 +239,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button, main section").forEach(x => x.classList.remove("on"));
   b.classList.add("on"); $("#" + b.dataset.tab).classList.add("on");
   if (b.dataset.tab === "contra") loadContra();
+  if (b.dataset.tab === "summary") loadSummary();
   if (b.dataset.tab === "eval") loadEval();
 });
 
@@ -370,6 +385,26 @@ function drawPage() {
     $("#dBody").innerHTML = `<pre>${highlight(body, current.context)}</pre>`;
     const m = $("#dBody mark"); if (m) m.scrollIntoView({ block: "center" });
   }
+}
+
+// Summary
+let sumData = null;
+const bullet = b => `<div class="claim"><span class="badge ${b.verdict}">${b.verdict}</span> ${esc(b.text)}<div>${cites(b.page_ids)}</div></div>`;
+async function loadSummary() {
+  if (sumData) return;
+  const r = await fetch("/summary");
+  if (!r.ok) { $("#sumCorpus").innerHTML = '<div class="empty">No summary yet: run <code>python -m ledger summarise</code>.</div>'; return; }
+  sumData = await r.json();
+  const all = [...sumData.corpus.bullets, ...sumData.documents.flatMap(d => d.bullets)];
+  const ok = all.filter(b => b.verdict === "verified").length;
+  $("#sumMeta").textContent = `Built from ${fmt(sumData.fact_count)} ledger facts over ${fmt(sumData.page_count)} pages, not from retrieved chunks · ${ok}/${all.length} bullets verified against their pages · generated ${sumData.generated_at}`;
+  $("#sumCorpus").innerHTML = sumData.corpus.bullets.map(bullet).join("") || '<div class="empty">No bullets.</div>';
+  const draw = f => {
+    const words = f.toLowerCase().split(/\s+/).filter(Boolean);
+    const docs = sumData.documents.filter(d => d.bullets.length && words.every(w => (d.title + " " + d.doc_id).toLowerCase().includes(w)));
+    $("#sumDocs").innerHTML = docs.map(d => `<details${docs.length < 4 ? " open" : ""}><summary><b>${esc(d.title)}</b> <span class="muted small">${d.bullets.length} bullets</span></summary>${d.bullets.map(bullet).join("")}</details>`).join("") || '<div class="empty">No filing matches.</div>';
+  };
+  draw(""); $("#sumFilter").oninput = e => draw(e.target.value);
 }
 
 // Contradictions

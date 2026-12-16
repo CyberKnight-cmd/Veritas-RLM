@@ -184,3 +184,14 @@ async fn demo_page_at_root() {
     assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
     assert!(r.text().await.unwrap().contains("Veritas"));
 }
+
+#[tokio::test]
+#[ignore = "needs BGE-M3"]
+async fn summary_served_when_present() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("summary.json");
+    let (url, _m) = serve_with(cli::serve::Dirs { summary: path.clone(), ..Default::default() }).await;
+    assert_eq!(reqwest::get(format!("{url}/summary")).await.unwrap().status(), 404);
+    std::fs::write(&path, r#"{"corpus": {"title": "t", "bullets": []}}"#).unwrap();
+    assert_eq!(get_json(format!("{url}/summary")).await["corpus"]["title"], "t");
+}

@@ -1,6 +1,7 @@
 """uv run python -m ledger tables --pages data/pages.jsonl --out data/facts.tables.jsonl
 uv run python -m ledger contradictions --facts data/facts.tables.jsonl --out data/contradictions.jsonl
-uv run python -m ledger extract --pages data/pages.demo.jsonl --out data/facts.llm.jsonl [--workers 4]"""
+uv run python -m ledger extract --pages data/pages.demo.jsonl --out data/facts.llm.jsonl [--workers 4]
+uv run python -m ledger summarise --facts data/facts.jsonl --contradictions data/contradictions.jsonl --out data/summary.json"""
 import argparse
 import json
 import sys
@@ -8,7 +9,7 @@ import time
 from pathlib import Path
 
 from contracts.validate import validate_obj
-from ledger import extract
+from ledger import extract, summary
 from ledger.contradictions import find_contradictions
 from ledger.tables import doc_meta, statement_facts
 
@@ -54,7 +55,22 @@ def main() -> int:
     e.add_argument("--failed", type=Path, help="default: <out>.failed")
     e.add_argument("--workers", type=int, default=4)
     e.add_argument("--llm", default="http://127.0.0.1:8080")
+    m = sub.add_parser("summarise")
+    m.add_argument("--facts", type=Path, required=True)
+    m.add_argument("--contradictions", type=Path)
+    m.add_argument("--pages", type=Path, default=Path("data/pages.jsonl"))
+    m.add_argument("--out", type=Path, required=True)
+    m.add_argument("--workers", type=int, default=4)
+    m.add_argument("--llm", default="http://127.0.0.1:8080")
+    m.add_argument("--veritas", default="target/release/veritas")
     a = ap.parse_args()
+    if a.cmd == "summarise":
+        t0 = time.perf_counter()
+        s = summary.run(a.facts, a.contradictions, a.pages, a.out, summary.llama_json(a.llm), a.workers, a.veritas)
+        bullets = s["corpus"]["bullets"] + [b for d in s["documents"] for b in d["bullets"]]
+        ok = sum(b["verdict"] == "verified" for b in bullets)
+        print(f"{len(bullets)} bullets ({ok} verified) over {len(s['documents'])} filings in {time.perf_counter() - t0:.0f}s", file=sys.stderr)
+        return 0
     if a.cmd == "tables":
         tables(a.pages, a.out)
     elif a.cmd == "contradictions":

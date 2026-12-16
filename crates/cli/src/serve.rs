@@ -1,5 +1,5 @@
 //! `veritas serve`: POST /ask (SSE), GET /page/{page_id}, GET /search, GET /health (contracts/README.md),
-//! plus the demo: GET / (UI), /stats, /contradictions, /pdf/{doc_id}, /eval.
+//! plus the demo: GET / (UI), /stats, /contradictions, /pdf/{doc_id}, /eval, /summary.
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -23,11 +23,13 @@ use tokio_stream::StreamExt;
 pub struct Dirs {
     pub corpus: PathBuf,
     pub eval: PathBuf,
+    /// `summary.json` from `python -m ledger summarise`.
+    pub summary: PathBuf,
 }
 
 impl Default for Dirs {
     fn default() -> Self {
-        Dirs { corpus: "data/corpus".into(), eval: "data/eval".into() }
+        Dirs { corpus: "data/corpus".into(), eval: "data/eval".into(), summary: "data/summary.json".into() }
     }
 }
 
@@ -54,6 +56,7 @@ pub fn app(ctx: Arc<Ctx>, default_deadline_ms: u64, dirs: Dirs) -> Router {
         .route("/contradictions", get(contradictions_handler))
         .route("/pdf/{doc_id}", get(pdf_handler))
         .route("/eval", get(eval_handler))
+        .route("/summary", get(summary_handler))
         .route("/ask", post(ask_handler))
         .route("/page/{page_id}", get(page_handler))
         .route("/health", get(health_handler))
@@ -150,4 +153,11 @@ async fn eval_handler(State(s): State<AppState>) -> Json<serde_json::Value> {
         .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
         .unwrap_or_default();
     Json(json!({"summary": read_json("results.summary.json"), "retrieval": read_json("retrieval.json"), "rows": rows}))
+}
+
+async fn summary_handler(State(s): State<AppState>) -> Response {
+    match tokio::fs::read(&s.dirs.summary).await {
+        Ok(bytes) => ([(axum::http::header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }

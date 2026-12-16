@@ -16,6 +16,7 @@ pub struct Config {
     /// Source PDFs for the demo's page viewer (`pages.source_path` is relative to it).
     pub corpus_dir: PathBuf,
     pub eval_dir: PathBuf,
+    pub summary_path: PathBuf,
 }
 
 impl Default for Config {
@@ -30,6 +31,7 @@ impl Default for Config {
             embed_cache_dir: "models/fastembed".into(),
             corpus_dir: "data/corpus".into(),
             eval_dir: "data/eval".into(),
+            summary_path: "data/summary.json".into(),
         }
     }
 }
