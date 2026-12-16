@@ -71,3 +71,12 @@ async fn subtask_output_is_bounded_to_fit_max_tokens() {
     // 3 facts x (150 chars + page_id) must fit under max_tokens, or the JSON truncates and every fact is lost.
     assert!(r["max_tokens"].as_u64().unwrap() >= 200, "{}", r["max_tokens"]);
 }
+
+#[test]
+fn reading_order_caps_and_interleaves_ledger_pages() {
+    let ledger: Vec<String> = (1..=6).map(|i| format!("l:p{i}")).collect();
+    let hybrid: Vec<_> = ["h:p1", "l:p2", "h:p2", "h:p3"].iter().map(|s| hit(s)).collect();
+    let order: Vec<String> = runtime::subtask::reading_order(&ledger, &hybrid, 3).into_iter().map(|h| h.page_id).collect();
+    // v3 eval: up to 20 ledger rows filled every reading slot and pushed the hybrid hits (and the gold page) out.
+    assert_eq!(order, ["l:p1", "h:p1", "l:p2", "h:p2", "l:p3", "h:p3"]);
+}

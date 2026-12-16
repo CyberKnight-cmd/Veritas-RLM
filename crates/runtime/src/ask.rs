@@ -3,7 +3,7 @@ use crate::answer::{Answer, Claim, Conflict, ConflictType, Status, Timings, Verd
 use crate::deadline::{within, Budget, BudgetCfg};
 use crate::events::Event;
 use crate::llm::{ChatRequest, LlmClient, Message, ToolCall};
-use crate::subtask::{default_plan, sub_llm_batch, Extracted, SubTask, MAX_TASKS};
+use crate::subtask::{default_plan, reading_order, sub_llm_batch, Extracted, SubTask, MAX_TASKS};
 use crate::synth::synthesize;
 use crate::tools::{dispatch, tool_schemas};
 use crate::verify::Verifier;
@@ -19,6 +19,7 @@ const SUB_BUDGET: Duration = Duration::from_secs(7);
 const VERIFY_BATCH: usize = 8;
 const VERIFY_WAIT: Duration = Duration::from_millis(200);
 const LEDGER_FACTS: usize = 20;
+const LEDGER_PAGES: usize = 3;
 
 /// One ledger row as a fact line for the planner and synthesis.
 fn ledger_line(f: &engine::Fact) -> String {
@@ -217,16 +218,8 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
             emit(Event::Hits { page_ids: found.iter().map(|h| h.page_id.clone()).collect() }).await;
             trace.push(entry);
             hits.extend(found.iter().cloned());
-            // Ledger pages first: they hold the rows the question is about.
-            let ledger_hits = ledger_pages.iter().map(|id| Hit {
-                doc_id: engine::lexical::doc_of(id).to_string(),
-                page_id: id.clone(),
-                snippet: String::new(),
-                score: 0.0,
-                source: engine::HitSource::Lexical,
-            });
-            let mut seen = std::collections::HashSet::new();
-            let ranked: Vec<Hit> = ledger_hits.chain(found).filter(|h| seen.insert(h.page_id.clone())).collect();
+            // A few ledger pages interleaved with the search hits (v3 eval: ledger pages alone crowded out the gold page).
+            let ranked = reading_order(&ledger_pages, &found, LEDGER_PAGES);
             default_plan(&ranked, question)
         }
     };

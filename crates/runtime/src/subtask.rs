@@ -67,3 +67,31 @@ pub fn default_plan(hits: &[Hit], question: &str) -> Vec<SubTask> {
         .map(|c| SubTask { instruction: format!("Extract every fact that helps answer: {question}"), page_ids: c.to_vec() })
         .collect()
 }
+
+/// Pages to read: at most `ledger_max` ledger pages interleaved with the search hits, deduplicated.
+pub fn reading_order(ledger_pages: &[PageId], hits: &[Hit], ledger_max: usize) -> Vec<Hit> {
+    let ledger = ledger_pages.iter().take(ledger_max).map(|id| Hit {
+        doc_id: engine::lexical::doc_of(id).to_string(),
+        page_id: id.clone(),
+        snippet: String::new(),
+        score: 0.0,
+        source: engine::HitSource::Lexical,
+    });
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut sources: [Box<dyn Iterator<Item = Hit>>; 2] = [Box::new(ledger), Box::new(hits.iter().cloned())];
+    let mut live = [true, true];
+    while live.iter().any(|&x| x) {
+        for (i, src) in sources.iter_mut().enumerate() {
+            // A duplicate does not use up this source's turn.
+            match src.find(|h| !seen.contains(&h.page_id)) {
+                Some(h) => {
+                    seen.insert(h.page_id.clone());
+                    out.push(h);
+                }
+                None => live[i] = false,
+            }
+        }
+    }
+    out
+}
