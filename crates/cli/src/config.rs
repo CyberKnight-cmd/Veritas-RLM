@@ -17,6 +17,8 @@ pub struct Config {
     pub corpus_dir: PathBuf,
     pub eval_dir: PathBuf,
     pub summary_path: PathBuf,
+    /// Root planner turns (0 = deterministic default plan).
+    pub planner_turns: usize,
 }
 
 impl Default for Config {
@@ -32,6 +34,7 @@ impl Default for Config {
             corpus_dir: "data/corpus".into(),
             eval_dir: "data/eval".into(),
             summary_path: "data/summary.json".into(),
+            planner_turns: 2,
         }
     }
 }

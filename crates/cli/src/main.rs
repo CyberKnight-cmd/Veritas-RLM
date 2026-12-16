@@ -86,7 +86,7 @@ async fn context(cfg: &Config) -> Result<Ctx> {
         eprintln!("warning: decode speed not measured ({e}); assuming 45 tok/s");
         45.0
     });
-    let rt = RuntimeCfg { slots: cfg.slots, tau: cfg.tau, decode_tok_s, ..Default::default() };
+    let rt = RuntimeCfg { slots: cfg.slots, tau: cfg.tau, decode_tok_s, root_turns: cfg.planner_turns, ..Default::default() };
     Ok(Ctx { engine, llm, verifier: verifier(cfg), cfg: rt })
 }
 

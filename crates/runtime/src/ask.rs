@@ -14,12 +14,11 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-const ROOT_TURNS: usize = 2;
 const ROOT_MAX_TOKENS: u32 = 150;
 const SUB_BUDGET: Duration = Duration::from_secs(7);
 const VERIFY_BATCH: usize = 8;
 const VERIFY_WAIT: Duration = Duration::from_millis(200);
-const LEDGER_FACTS: usize = 12;
+const LEDGER_FACTS: usize = 20;
 
 /// One ledger row as a fact line for the planner and synthesis.
 fn ledger_line(f: &engine::Fact) -> String {
@@ -36,11 +35,13 @@ pub struct RuntimeCfg {
     pub tau: f32,
     pub budget: BudgetCfg,
     pub decode_tok_s: f32,
+    /// Root planner tool-calling turns; 0 skips the planner and uses the default plan (ledger pages + hybrid hits).
+    pub root_turns: usize,
 }
 
 impl Default for RuntimeCfg {
     fn default() -> Self {
-        RuntimeCfg { slots: 4, tau: crate::verify::DEFAULT_TAU, budget: BudgetCfg::default(), decode_tok_s: 45.0 }
+        RuntimeCfg { slots: 4, tau: crate::verify::DEFAULT_TAU, budget: BudgetCfg::default(), decode_tok_s: 45.0, root_turns: 2 }
     }
 }
 
@@ -126,7 +127,7 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
     };
     let mut msgs = vec![Message::system(prompts::SYSTEM_ROOT), Message::user(user)];
     let mut plan = Plan::Fallback;
-    for _ in 0..ROOT_TURNS {
+    for _ in 0..ctx.cfg.root_turns {
         if Instant::now() >= b.t_stop_plan {
             cut = true;
             break;

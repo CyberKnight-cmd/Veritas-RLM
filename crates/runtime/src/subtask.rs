@@ -60,10 +60,10 @@ pub async fn sub_llm_batch(llm: &LlmClient, store: &PageStore, mut tasks: Vec<Su
     join_all(runs).await.into_iter().flatten().flatten().collect()
 }
 
-/// Top 8 hits as 4 tasks of 2 pages.
+/// Top 12 hits as 4 tasks of 3 pages (the v1 eval found gold pages at ranks 8–16).
 pub fn default_plan(hits: &[Hit], question: &str) -> Vec<SubTask> {
-    let ids: Vec<PageId> = hits.iter().take(8).map(|h| h.page_id.clone()).collect();
-    ids.chunks(2)
+    let ids: Vec<PageId> = hits.iter().take(MAX_TASKS * MAX_PAGES).map(|h| h.page_id.clone()).collect();
+    ids.chunks(MAX_PAGES)
         .map(|c| SubTask { instruction: format!("Extract every fact that helps answer: {question}"), page_ids: c.to_vec() })
         .collect()
 }

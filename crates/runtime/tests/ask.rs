@@ -116,3 +116,15 @@ async fn ledger_contradictions_are_reported_without_an_llm_diff() {
     let diffs = bodies(&s).await.into_iter().filter(|b| b["messages"][0]["content"].as_str().unwrap_or("").contains("Find statements that disagree")).count();
     assert_eq!(diffs, 0, "contradictions come from the ledger, not a runtime LLM call");
 }
+
+#[tokio::test]
+#[ignore = "needs BGE-M3"]
+async fn planner_can_be_switched_off() {
+    let s = mock_script(vec![tool_call("answer", json!({}))], facts_reply(), synth_reply()).await;
+    let mut c = ctx(&s.uri());
+    c.cfg.root_turns = 0;
+    let (a, _) = run(&c, Duration::from_secs(20)).await;
+    assert!(bodies(&s).await.iter().all(|b| b.get("tools").is_none()), "no planner request");
+    assert_eq!(a.timings_ms.plan, 0);
+    assert!(!a.claims.is_empty(), "default plan still answers");
+}

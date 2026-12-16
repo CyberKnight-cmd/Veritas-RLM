@@ -51,10 +51,10 @@ async fn subtask_cancelled_at_until() {
 
 #[test]
 fn default_plan_shape() {
-    let hits: Vec<_> = (1..=10).map(|i| hit(&format!("d{i}:p1"))).collect();
+    let hits: Vec<_> = (1..=14).map(|i| hit(&format!("d{i}:p1"))).collect();
     let plan = default_plan(&hits, "q");
     assert_eq!(plan.len(), 4);
-    assert!(plan.iter().all(|t| t.page_ids.len() == 2));
+    assert!(plan.iter().all(|t| t.page_ids.len() == 3), "v1 eval: gold pages sat at rank 8-16; read the top 12");
 }
 
 #[tokio::test]

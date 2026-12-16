@@ -193,6 +193,7 @@ def main() -> None:
     ap.add_argument("--api", default="http://127.0.0.1:7070")
     ap.add_argument("--llm", default="http://127.0.0.1:8080")
     ap.add_argument("--n", type=int, default=150)
+    ap.add_argument("--stride", type=int, default=1, help="every k-th question: a fixed, company-balanced sample for A/B passes")
     ap.add_argument("--deadline-ms", type=int, default=20000)
     ap.add_argument("--out", type=Path, default=Path("data/eval/results.jsonl"))
     ap.add_argument("--rerun-baseline", action="store_true", help="re-run only baseline rows that errored")
@@ -200,7 +201,7 @@ def main() -> None:
     if a.rerun_baseline:
         rerun_baseline(a)
         return
-    qs = [json.loads(l) for l in QUESTIONS.open()][: a.n]
+    qs = [json.loads(l) for l in QUESTIONS.open()][:: a.stride][: a.n]
     a.out.parent.mkdir(parents=True, exist_ok=True)
     done = {json.loads(l)["id"] for l in a.out.open()} if a.out.exists() else set()
     with a.out.open("a") as f:
