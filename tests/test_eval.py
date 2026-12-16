@@ -1,0 +1,26 @@
+from demo.eval import gold_pages, page_hit, numbers, numeric_match
+
+Q = {"evidence": [{"doc_name": "3M_2018_10K", "evidence_page_num": 59}]}
+
+
+def test_gold_pages_are_one_based_slugs():
+    assert gold_pages(Q) == {"3m-2018-10k:p60"}
+
+
+def test_page_hit_tolerates_one_page():
+    g = gold_pages(Q)
+    assert page_hit(["3m-2018-10k:p61"], g)
+    assert page_hit(["x:p1", "3m-2018-10k:p60"], g)
+    assert not page_hit(["3m-2018-10k:p62"], g)
+    assert not page_hit(["3m-2022-10k:p60"], g)
+
+
+def test_numbers_parse_money_and_percent():
+    assert numbers("$1577.00 and (1,200) and 12.5%") == [1577.0, 1200.0, 12.5]
+
+
+def test_numeric_match_within_one_percent():
+    assert numeric_match("Capex was $1,577 million.", "$1577.00")
+    assert numeric_match("about 1.58 billion", "$1577.00") is False  # unit change is left to the judge
+    assert numeric_match("It was 1,560", "$1577.00") is False
+    assert numeric_match("anything", "Yes, it is capital intensive") is None
