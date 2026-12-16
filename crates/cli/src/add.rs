@@ -196,6 +196,7 @@ pub fn workspace_of(index_dir: &Path) -> PathBuf {
 /// shortcut: full re-embed of the workspace (~50 s per 1,000 pages on CPU); add an embedding cache if workspaces grow past ~20k pages.
 pub fn run(ws: &Path, sources: &[PathBuf], mut note: impl FnMut(Note)) -> Result<Report> {
     let t = std::time::Instant::now();
+    yield_cpu();
     let say = |stage, text: String, frac| Note { stage, text, frac };
     let corpus = ws.join("corpus");
     let copied = copy_pdfs(sources, &corpus)?;
@@ -297,6 +298,7 @@ pub struct Enriched {
 /// then the verified summary. Leaves two model slots free for questions. Resumes where it stopped.
 pub fn enrich(ws: &Path, llm_url: &str, slots: usize, mut note: impl FnMut(Note)) -> Result<Enriched> {
     let t = std::time::Instant::now();
+    yield_cpu();
     let host = llm_url.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
     let up = host.parse::<std::net::SocketAddr>().ok().or_else(|| std::net::ToSocketAddrs::to_socket_addrs(host).ok()?.next());
     if !up.is_some_and(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(2)).is_ok()) {
@@ -342,11 +344,23 @@ fn s(p: &Path) -> String {
     p.display().to_string()
 }
 
+/// CPU priority for pipeline work (OCR, extraction, embedding): the app and its questions always come first.
+const BACKGROUND_NICE: i32 = 10;
+
+/// Lowers the calling thread (Linux: threads have their own priority; threads it starts, like the
+/// embedder's pool, inherit it). The app's own thread is left alone.
+fn yield_cpu() {
+    // SAFETY: setpriority only reads its integer arguments; who = 0 is the calling thread on Linux.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, BACKGROUND_NICE);
+    }
+}
+
 /// Runs an offline Python step (`uv run --no-sync python …` from the repo root), handing each stderr line to `line`.
 fn python(args: &[&str], mut line: impl FnMut(&str)) -> Result<()> {
     use std::io::BufRead;
-    let mut child = std::process::Command::new("uv")
-        .args(["run", "--no-sync", "python"])
+    let mut child = std::process::Command::new("nice")
+        .args(["-n", &BACKGROUND_NICE.to_string(), "uv", "run", "--no-sync", "python"])
         .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -454,6 +468,13 @@ mod tests {
         assert_eq!(ino(&src.join("vectors.usearch")), ino(&dst.join("vectors.usearch")), "hard link, not a copy");
         assert!(dst.join("tantivy/seg").exists());
         assert!(!dst.join("facts").exists(), "facts are rebuilt, never written through a shared link");
+    }
+
+    #[test]
+    fn pipeline_steps_run_at_background_priority() {
+        let mut nice = String::new();
+        python(&["-c", "import os, sys; print(os.nice(0), file=sys.stderr)"], |l| nice = l.to_string()).unwrap();
+        assert!(nice.parse::<i32>().unwrap() >= BACKGROUND_NICE, "OCR and extraction must yield the CPU to the app: nice {nice}");
     }
 
     #[test]
