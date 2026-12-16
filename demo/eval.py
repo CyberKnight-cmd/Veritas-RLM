@@ -104,15 +104,15 @@ def run_veritas(api: str, question: str, deadline_ms: int) -> dict:
     }
 
 
-def run_baseline(api: str, llm: str, question: str) -> dict:
-    """Chunk-and-summarise: dense top-k pages, truncated, one LLM call."""
+def run_baseline(api: str, llm: str, question: str, page_chars: int = BASE_PAGE_CHARS) -> dict:
+    """Chunk-and-summarise: dense top-k pages, truncated to `page_chars`, one LLM call."""
     t0 = time.perf_counter()
     hits = _get(f"{api}/search?" + urllib.parse.urlencode({"q": question, "k": BASE_K}))
     ids = [h["page_id"] for h in hits]
     pages = [_get(f"{api}/page/{urllib.parse.quote(i, safe='')}") for i in ids]
     schema = {"type": "object", "required": ["answer", "page_ids"], "properties": {
         "answer": {"type": "string"}, "page_ids": {"type": "array", "items": {"enum": ids}}}}
-    for chars in (BASE_PAGE_CHARS, BASE_PAGE_CHARS // 2):  # a 400 means the prompt overflowed the slot: retry shorter
+    for chars in (page_chars, page_chars // 2):  # a 400 means the prompt overflowed the slot: retry shorter
         ctx = "\n\n".join(f"[{p['page_id']}] ({p.get('doc_title', '')})\n{p['text'][:chars]}" for p in pages)
         try:
             out = json.loads(chat(llm, [
@@ -121,7 +121,7 @@ def run_baseline(api: str, llm: str, question: str) -> dict:
             ], schema, max_tokens=BASE_MAX_TOKENS))
             break
         except urllib.error.HTTPError as e:
-            if e.code != 400 or chars != BASE_PAGE_CHARS:
+            if e.code != 400 or chars != page_chars:
                 raise
     return {"answer": out["answer"], "cited": out["page_ids"], "retrieved": ids, "wall_ms": round((time.perf_counter() - t0) * 1000)}
 
@@ -135,13 +135,18 @@ def judge(llm: str, q: dict, answer: str) -> bool:
     m = numeric_match(answer, q["answer"])
     if m:
         return True
-    out = chat(llm, [
+    msgs = [
         {"role": "system", "content": "You grade answers to financial questions. A candidate is correct if it states the same "
          "facts and numbers as the gold answer (units may differ, small rounding is fine). Extra correct detail is fine; "
          "a wrong number, wrong direction, or refusal is incorrect."},
         {"role": "user", "content": f"Question: {q['question']}\nGold answer: {q['answer']}\nCandidate: {answer}"},
-    ], JUDGE, max_tokens=20)
-    return bool(json.loads(out)["correct"])
+    ]
+    for max_tokens in (20, 60):  # the model occasionally returns nothing; one retry, then count it wrong
+        try:
+            return bool(json.loads(chat(llm, msgs, JUDGE, max_tokens=max_tokens))["correct"])
+        except (json.JSONDecodeError, KeyError) as e:
+            print(f"judge: unusable reply ({e}); retrying" if max_tokens == 20 else f"judge: gave up ({e}); counted wrong", flush=True)
+    return False
 
 
 def pct(xs: list[float], p: float) -> float:
@@ -179,11 +184,11 @@ def rerun_baseline(a) -> None:
     qs = {q["financebench_id"]: q for q in map(json.loads, QUESTIONS.open())}
     rows = [json.loads(l) for l in a.out.open()]
     for row in rows:
-        if not row["baseline"].get("error"):
+        if not row["baseline"].get("error") and not a.baseline_all:
             continue
         q = qs[row["id"]]
         try:
-            r = run_baseline(a.api, a.llm, q["question"])
+            r = run_baseline(a.api, a.llm, q["question"], a.baseline_chars)
         except Exception as e:
             r = {"answer": "", "cited": [], "retrieved": [], "wall_ms": 0, "error": str(e)}
         gold = set(row["gold_pages"])
@@ -205,6 +210,8 @@ def main() -> None:
     ap.add_argument("--deadline-ms", type=int, default=20000)
     ap.add_argument("--out", type=Path, default=Path("data/eval/results.jsonl"))
     ap.add_argument("--rerun-baseline", action="store_true", help="re-run only baseline rows that errored")
+    ap.add_argument("--baseline-all", action="store_true", help="with --rerun-baseline: re-run every baseline row (e.g. with new --baseline-chars)")
+    ap.add_argument("--baseline-chars", type=int, default=BASE_PAGE_CHARS, help="characters of each retrieved page the baseline reads")
     ap.add_argument("--rejudge", action="store_true", help="re-score stored answers (both systems) with the current judge")
     a = ap.parse_args()
     if a.rejudge:
@@ -230,7 +237,7 @@ def main() -> None:
                 continue
             gold = gold_pages(q)
             row = {"id": q["financebench_id"], "type": q["question_type"], "question": q["question"], "gold": q["answer"], "gold_pages": sorted(gold)}
-            for sys, fn in (("veritas", lambda: run_veritas(a.api, q["question"], a.deadline_ms)), ("baseline", lambda: run_baseline(a.api, a.llm, q["question"]))):
+            for sys, fn in (("veritas", lambda: run_veritas(a.api, q["question"], a.deadline_ms)), ("baseline", lambda: run_baseline(a.api, a.llm, q["question"], a.baseline_chars))):
                 try:
                     r = fn()
                 except Exception as e:  # record and keep going; one failure must not end a 150-question run
