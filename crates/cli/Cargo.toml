@@ -1,0 +1,12 @@
+[package]
+name = "cli"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "veritas"
+path = "src/main.rs"
+
+[dependencies]
+engine = { path = "../engine" }
+runtime = { path = "../runtime" }
