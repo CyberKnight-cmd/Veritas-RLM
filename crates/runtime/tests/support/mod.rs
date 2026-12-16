@@ -46,3 +46,22 @@ pub async fn mock_llm(replies: Vec<ResponseTemplate>) -> MockServer {
 pub async fn bodies(server: &MockServer) -> Vec<Value> {
     server.received_requests().await.unwrap_or_default().iter().map(|r| r.body_json().unwrap()).collect()
 }
+
+pub fn fixture_store() -> (tempfile::TempDir, engine::PageStore) {
+    let p = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/fixtures/pages.jsonl"));
+    let pages: Vec<engine::Page> = engine::load_jsonl(p).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    engine::PageStore::build(&pages, d.path()).unwrap();
+    let s = engine::PageStore::open(d.path()).unwrap();
+    (d, s)
+}
+
+pub fn hit(page_id: &str) -> engine::Hit {
+    engine::Hit {
+        page_id: page_id.into(),
+        doc_id: engine::lexical::doc_of(page_id).into(),
+        snippet: String::new(),
+        score: 1.0,
+        source: engine::HitSource::Both,
+    }
+}
