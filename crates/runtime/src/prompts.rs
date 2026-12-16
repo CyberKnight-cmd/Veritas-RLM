@@ -13,7 +13,8 @@ facts, the ones most relevant to the instruction, each as one short sentence wit
 Name the company, the period and the line item, and keep exact numbers, units, dates and qualifiers (unless, \
 except, notwithstanding, subject to). If nothing is relevant, return an empty list.";
 
-pub const SYNTHESIS: &str = "Answer the question using only the facts given. Write one JSON object per line and \
+pub const SYNTHESIS: &str = "Answer the question using only the facts and page excerpts given; compute ratios or \
+changes from the figures when the question asks for them. Write one JSON object per line and \
 nothing else: {\"text\": \"<one atomic claim>\", \"page_ids\": [\"<page_id>\"]}. Cite only page_ids that appear \
 next to the facts you used. Keep exact numbers, units, dates and qualifiers. Mention any disagreement between \
 documents as its own claim citing both pages.";
@@ -22,9 +23,9 @@ documents as its own claim citing both pages.";
 /// Per-page cap so 3 pages fit one 4,096-token llama-server slot (10-K table pages run ~2k tokens).
 pub const MAX_PAGE_CHARS: usize = 3_000;
 
-/// Window of `body` with the most distinct `focus` terms; the page start when nothing matches.
-fn focus_window(body: &str, focus: &str) -> String {
-    if body.chars().count() <= MAX_PAGE_CHARS {
+/// Window of up to `max_chars` of `body` with the most distinct `focus` terms; the page start when nothing matches.
+pub fn focus_window(body: &str, focus: &str, max_chars: usize) -> String {
+    if body.chars().count() <= max_chars {
         return body.to_string();
     }
     let terms: Vec<String> = focus.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2).map(|w| w.to_lowercase()).collect();
@@ -32,7 +33,7 @@ fn focus_window(body: &str, focus: &str) -> String {
         .then(|| regex::Regex::new(&format!("(?i){}", terms.iter().map(|t| regex::escape(t)).collect::<Vec<_>>().join("|"))).ok())
         .flatten();
     let hits: Vec<(usize, String)> = re.map_or(Vec::new(), |r| r.find_iter(body).take(500).map(|m| (m.start(), m.as_str().to_lowercase())).collect());
-    let half = MAX_PAGE_CHARS / 2;
+    let half = max_chars / 2;
     let best = hits
         .iter()
         .map(|&(pos, _)| {
@@ -42,10 +43,10 @@ fn focus_window(body: &str, focus: &str) -> String {
         .max_by_key(|&(n, pos)| (n, std::cmp::Reverse(pos)));
     match best {
         Some((_, pos)) => engine::lexical::snippet(body, pos, half),
-        None => body.chars().take(MAX_PAGE_CHARS).collect(),
+        None => body.chars().take(max_chars).collect(),
     }
 }
 
 pub fn render_pages(pages: &[Page], focus: &str) -> String {
-    pages.iter().map(|p| format!("<page id=\"{}\">\n{}\n</page>\n", p.page_id, focus_window(&p.body(), focus))).collect()
+    pages.iter().map(|p| format!("<page id=\"{}\">\n{}\n</page>\n", p.page_id, focus_window(&p.body(), focus, MAX_PAGE_CHARS))).collect()
 }

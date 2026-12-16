@@ -37,11 +37,17 @@ pub struct RuntimeCfg {
     pub decode_tok_s: f32,
     /// Root planner tool-calling turns; 0 skips the planner and uses the default plan (ledger pages + hybrid hits).
     pub root_turns: usize,
+    /// > 0: synthesis reads focus windows of this many planned pages directly, with no extraction calls
+    /// (eval v2→v3: parallel micro-fact extraction hit its 7 s cap and lost the evidence).
+    pub direct_pages: usize,
 }
+
+/// Page excerpt size in direct-read mode: 8 excerpts + ledger rows fit one 8,192-token slot.
+const DIRECT_CHARS: usize = 2_000;
 
 impl Default for RuntimeCfg {
     fn default() -> Self {
-        RuntimeCfg { slots: 4, tau: crate::verify::DEFAULT_TAU, budget: BudgetCfg::default(), decode_tok_s: 45.0, root_turns: 2 }
+        RuntimeCfg { slots: 4, tau: crate::verify::DEFAULT_TAU, budget: BudgetCfg::default(), decode_tok_s: 45.0, root_turns: 2, direct_pages: 0 }
     }
 }
 
@@ -247,7 +253,16 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
     }
     let t0 = Instant::now();
     let store = ctx.engine.store();
-    let sub_facts = sub_llm_batch(&ctx.llm, store, tasks, until).await;
+    let sub_facts = if ctx.cfg.direct_pages > 0 {
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<String> = tasks.iter().flat_map(|t| t.page_ids.iter().cloned()).filter(|id| seen.insert(id.clone())).take(ctx.cfg.direct_pages).collect();
+        ids.iter()
+            .filter_map(|id| store.get(id))
+            .map(|p| Extracted { text: prompts::focus_window(&p.body(), question, DIRECT_CHARS), page_id: p.page_id })
+            .collect()
+    } else {
+        sub_llm_batch(&ctx.llm, store, tasks, until).await
+    };
     t.sub_llm = ms(t0.elapsed());
     let facts: Vec<Extracted> = ledger_facts.into_iter().chain(sub_facts).collect();
     if Instant::now() >= until && until == b.t_stop_plan {

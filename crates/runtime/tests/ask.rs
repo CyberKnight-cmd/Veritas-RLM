@@ -128,3 +128,18 @@ async fn planner_can_be_switched_off() {
     assert_eq!(a.timings_ms.plan, 0);
     assert!(!a.claims.is_empty(), "default plan still answers");
 }
+
+#[tokio::test]
+#[ignore = "needs BGE-M3"]
+async fn direct_read_puts_page_text_in_synthesis() {
+    let s = mock_script(vec![tool_call("answer", json!({}))], facts_reply(), synth_reply()).await;
+    let mut c = ctx(&s.uri());
+    c.cfg.root_turns = 0;
+    c.cfg.direct_pages = 6;
+    let (a, _) = run(&c, Duration::from_secs(20)).await;
+    let reqs = bodies(&s).await;
+    assert!(reqs.iter().all(|b| b["stream"] == true), "one streamed synthesis call, no extraction calls");
+    let user = reqs[0]["messages"][1]["content"].as_str().unwrap();
+    assert!(user.contains("Growth was driven by the domestic segment"), "raw page text, not extracted facts: {user}");
+    assert!(!a.claims.is_empty());
+}

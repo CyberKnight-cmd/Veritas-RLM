@@ -19,6 +19,8 @@ pub struct Config {
     pub summary_path: PathBuf,
     /// Root planner turns (0 = deterministic default plan).
     pub planner_turns: usize,
+    /// > 0: synthesis reads this many page excerpts directly (no extraction calls).
+    pub direct_pages: usize,
 }
 
 impl Default for Config {
@@ -35,6 +37,7 @@ impl Default for Config {
             eval_dir: "data/eval".into(),
             summary_path: "data/summary.json".into(),
             planner_turns: 2,
+            direct_pages: 0,
         }
     }
 }
