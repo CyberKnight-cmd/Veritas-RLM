@@ -78,7 +78,7 @@ def summarise_doc(chat: Chat, doc_id: str, title: str, facts: list[dict]) -> dic
     if picked:
         out = json.loads(chat([{"role": "system", "content": DOC_SYSTEM},
                                {"role": "user", "content": f"Filing: {title}\n\n" + "\n".join(map(_line, picked))}],
-                              _schema("fact_ids", sorted(known), MAX_BULLETS), 700))
+                              _schema("fact_ids", sorted(known), MAX_BULLETS), 1600))  # fact-id lists push replies past 700 tokens, cutting the JSON off
         for b in out["bullets"]:
             ids = [i for i in b.get("fact_ids", []) if i in known]
             if ids and len(ids) == len(b.get("fact_ids", [])):  # a bullet citing an unknown fact is dropped whole
@@ -92,7 +92,7 @@ def summarise_corpus(chat: Chat, docs: list[dict], contradictions: list[dict]) -
     if pool:
         lines = "\n".join(f"[{k}] {b['text']}" for k, b in pool.items())
         out = json.loads(chat([{"role": "system", "content": CORPUS_SYSTEM}, {"role": "user", "content": lines}],
-                              _schema("bullet_ids", list(pool), 8), 700))
+                              _schema("bullet_ids", list(pool), 8), 1600))
         for b in out["bullets"]:
             ids = [i for i in b.get("bullet_ids", []) if i in pool]  # model output: skip malformed bullets
             fids = list(dict.fromkeys(f for i in ids for f in pool[i]["fact_ids"]))
