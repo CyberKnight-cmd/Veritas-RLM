@@ -39,7 +39,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             llm_url: "http://127.0.0.1:8080".into(),
-            slots: 4,
+            slots: 2,
             deadline_ms: 20_000,
             tau: runtime::verify::DEFAULT_TAU,
             index_dir: "data/index".into(),
@@ -48,8 +48,9 @@ impl Default for Config {
             corpus_dir: "data/corpus".into(),
             eval_dir: "data/eval".into(),
             summary_path: "data/summary.json".into(),
-            planner_turns: 2,
-            direct_pages: 0,
+            // The best-scoring settings on FinanceBench (docs/EVAL.md): read 8 pages directly, no planner turns.
+            planner_turns: 0,
+            direct_pages: 8,
             llama_server: None,
             model: None,
             llama_args: ["-ngl", "99", "-c", "32768", "-ub", "256", "--jinja", "--reasoning-budget", "0"].map(String::from).to_vec(),
