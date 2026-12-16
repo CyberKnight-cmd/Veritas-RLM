@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "answer.schema.json",
+  "title": "answer.json: result of one /ask (also the payload of the SSE 'done' event)",
+  "schema_version": 1,
+  "type": "object",
+  "required": ["question", "deadline_ms", "elapsed_ms", "status", "claims", "conflicts", "timings_ms"],
+  "properties": {
+    "question":    { "type": "string" },
+    "deadline_ms": { "type": "integer" },
+    "elapsed_ms":  { "type": "integer" },
+    "status":      { "enum": ["complete", "deadline_cut", "error"] },
+    "claims":      { "type": "array", "items": { "$ref": "#/$defs/claim" } },
+    "conflicts":   { "type": "array", "items": {
+      "type": "object",
+      "required": ["claim_a", "page_a", "claim_b", "page_b", "conflict_type"],
+      "properties": {
+        "claim_a": { "type": "string" }, "page_a": { "type": "string" },
+        "claim_b": { "type": "string" }, "page_b": { "type": "string" },
+        "conflict_type": { "enum": ["value_mismatch", "date_mismatch", "rule_conflict", "exception_conflict"] }
+      }
+    } },
+    "timings_ms": {
+      "type": "object",
+      "description": "Wall-clock per stage",
+      "properties": {
+        "engine": { "type": "integer" }, "plan": { "type": "integer" }, "sub_llm": { "type": "integer" },
+        "synthesis": { "type": "integer" }, "verify": { "type": "integer" }
+      }
+    },
+    "trace": { "type": "array", "description": "Tool calls in order", "items": {
+      "type": "object",
+      "properties": { "tool": { "type": "string" }, "args": { "type": "object" }, "elapsed_ms": { "type": "integer" }, "result_count": { "type": "integer" } }
+    } }
+  },
+  "$defs": {
+    "claim": {
+      "description": "One atomic claim. claims.jsonl for `veritas verify` uses this shape without verdict/score.",
+      "type": "object",
+      "required": ["text", "page_ids"],
+      "properties": {
+        "text": { "type": "string" },
+        "page_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "verdict": { "enum": ["verified", "unverified"] },
+        "score": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "summary.schema.json",
+  "title": "summary.json: corpus and per-document summaries built from the fact ledger",
+  "schema_version": 1,
+  "type": "object",
+  "required": ["corpus", "documents", "generated_at", "page_count", "fact_count"],
+  "properties": {
+    "generated_at": { "type": "string", "format": "date-time" },
+    "page_count": { "type": "integer" },
+    "fact_count": { "type": "integer" },
+    "corpus": { "$ref": "#/$defs/section" },
+    "documents": { "type": "array", "items": { "allOf": [ { "$ref": "#/$defs/section" }, { "required": ["doc_id"] } ] } }
+  },
+  "$defs": {
+    "section": {
+      "type": "object",
+      "required": ["title", "bullets"],
+      "properties": {
+        "doc_id": { "type": "string" },
+        "title": { "type": "string" },
+        "bullets": { "type": "array", "items": {
+          "type": "object",
+          "required": ["text", "fact_ids", "page_ids", "verdict"],
+          "properties": {
+            "text": { "type": "string" },
+            "fact_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "page_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "verdict": { "enum": ["verified", "unverified"] },
+            "score": { "type": "number" }
+          }
+        } }
+      }
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pages.schema.json",
+  "title": "Page record (one JSON object per line of pages.jsonl)",
+  "schema_version": 1,
+  "type": "object",
+  "required": ["page_id", "doc_id", "page_no", "text", "tables_md", "route", "source_path", "doc_sha256"],
+  "additionalProperties": false,
+  "properties": {
+    "page_id":     { "type": "string", "pattern": "^[a-z0-9-]+:p[1-9][0-9]*$" },
+    "doc_id":      { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "doc_title":   { "type": "string" },
+    "page_no":     { "type": "integer", "minimum": 1, "description": "1-based PDF page index" },
+    "text":        { "type": "string", "description": "Page body as Markdown, tables excluded" },
+    "tables_md":   { "type": "array", "items": { "type": "string" }, "description": "Each table on this page as a Markdown table" },
+    "route":       { "enum": ["digital", "scanned"] },
+    "source_path": { "type": "string", "description": "Path relative to data/corpus/" },
+    "doc_sha256":  { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "parse_ms":    { "type": "integer", "minimum": 0 }
+  }
+}

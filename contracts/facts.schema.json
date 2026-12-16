@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "facts.schema.json",
+  "title": "Fact record (one JSON object per line of facts.jsonl)",
+  "schema_version": 1,
+  "type": "object",
+  "required": ["fact_id", "page_id", "doc_id", "kind", "entity", "metric", "value", "quote"],
+  "additionalProperties": false,
+  "properties": {
+    "fact_id":   { "type": "string", "pattern": "^[a-z0-9-]+:p[1-9][0-9]*:f[1-9][0-9]*$" },
+    "page_id":   { "type": "string" },
+    "doc_id":    { "type": "string" },
+    "kind":      { "enum": ["number", "date", "obligation", "exception", "definition", "statement"] },
+    "entity":    { "type": "string", "description": "Who/what the fact is about, e.g. 'Infosys Ltd'" },
+    "metric":    { "type": "string", "description": "What is measured or ruled, e.g. 'revenue', 'notice period'" },
+    "value":     { "type": "string", "description": "Value exactly as written" },
+    "value_num": { "type": ["number", "null"], "description": "Normalised number in base units (e.g. 1.2 crore -> 12000000), null if not numeric" },
+    "unit":      { "type": ["string", "null"], "description": "e.g. INR, USD, %, days" },
+    "period":    { "type": ["string", "null"], "description": "Normalised period/date, e.g. FY2024, 2024-03-31" },
+    "qualifier": { "enum": ["none", "unless", "except", "notwithstanding", "subject_to", "other"], "default": "none" },
+    "qualifier_text": { "type": ["string", "null"] },
+    "quote":     { "type": "string", "description": "Verbatim substring of the page text (or a table) that states the fact" }
+  }
+}

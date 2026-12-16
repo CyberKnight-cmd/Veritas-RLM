@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "contradictions.schema.json",
+  "title": "Contradiction record (one JSON object per line of contradictions.jsonl)",
+  "schema_version": 1,
+  "type": "object",
+  "required": ["contradiction_id", "key", "conflict_type", "fact_ids"],
+  "additionalProperties": false,
+  "properties": {
+    "contradiction_id": { "type": "string" },
+    "key": {
+      "type": "object",
+      "required": ["entity", "metric"],
+      "properties": {
+        "entity": { "type": "string" },
+        "metric": { "type": "string" },
+        "period": { "type": ["string", "null"] }
+      }
+    },
+    "conflict_type": { "enum": ["value_mismatch", "date_mismatch", "rule_conflict", "exception_conflict"] },
+    "fact_ids": { "type": "array", "items": { "type": "string" }, "minItems": 2 },
+    "note": { "type": "string" }
+  }
+}

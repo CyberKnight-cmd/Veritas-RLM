@@ -1,0 +1,99 @@
+# Veritas-RLM
+
+Summarise and question 1,000+ page document sets without losing details. Every claim is traced to a document and page, contradictions between documents are flagged, and every answer is returned inside a hard deadline.
+
+Built for **PS3: Summarize huge document sets without losing details**.
+
+## How it works (one screen)
+
+```mermaid
+flowchart LR
+    subgraph OFFLINE["Offline, once per corpus"]
+        PDF[PDFs / scans / tables] --> ING[ingest/<br/>route + Docling]
+        ING -->|pages.jsonl| LED[ledger/<br/>fact extraction]
+        LED -->|facts.jsonl<br/>contradictions.jsonl<br/>summary.json| OUT[(data/)]
+        ING -->|pages.jsonl| IDX[veritas index<br/>Tantivy + USearch]
+        LED -->|facts.jsonl| IDX
+    end
+    subgraph ONLINE["Online, per question, hard deadline"]
+        Q[Question + deadline] --> RT[runtime/<br/>RLM tool loop]
+        RT <--> ENG[engine/<br/>hybrid search]
+        RT <--> LLM[llama-server<br/>Qwen3.5-4B]
+        RT --> VER[verifier<br/>MiniCheck ONNX]
+        VER --> ANS[answer.json<br/>claims + page citations]
+    end
+    IDX --> ENG
+    OUT --> DEMO[demo/]
+    ANS --> DEMO
+```
+
+## Why this is not traditional RAG
+
+Traditional RAG embeds chunks, retrieves the top-k for a question, and asks the LLM to summarise them. Anything outside those k chunks does not exist for the model.
+
+```mermaid
+flowchart LR
+    subgraph RAG["Traditional RAG"]
+        direction LR
+        Q1[question] --> K[top-k chunks<br/>by embedding] --> S1[LLM summary]
+        X1[pages not retrieved] -.never read.-> S1
+    end
+    subgraph VR["Veritas-RLM"]
+        direction LR
+        ALL[every page] -->|read once, offline| L[(fact ledger<br/>numbers, dates, exceptions<br/>+ quote + page)]
+        Q2[question] --> P[planner picks tools:<br/>BM25 / dense / regex / ledger]
+        L --> P
+        P --> E[parallel extraction on<br/>exact pages] --> V[verify each claim<br/>against its page] --> A[cited answer<br/>within deadline]
+    end
+```
+
+| | Traditional RAG | Veritas-RLM |
+|---|---|---|
+| **What gets read** | Only the top-k retrieved chunks | Every page, once, offline, into a typed fact ledger |
+| **Summary completeness** | Limited to what retrieval happened to pick | Built from the ledger, so every number, date and exception is a row that can be counted and checked |
+| **Search** | Usually dense-only; misses exact figures, clause IDs and rare terms | BM25 + dense fused with RRF, plus regex sweeps for numbers and "unless / except / notwithstanding" |
+| **Ranking diversity** | One long document can fill the top-k | `per_doc_cap` forces hits from several documents |
+| **Contradictions** | Never compared, since the chunks are summarised independently | Ledger group-by on (entity, metric, period) plus an explicit cross-document diff step |
+| **Unit of citation** | Chunk (often unclear which page) | Fixed `doc:page` handles; the model can only cite pages it was shown |
+| **Hallucination control** | Trusts the LLM's output | Every claim is checked against its cited page; unsupported claims are labelled `unverified` |
+| **Time limit** | None; latency grows with retrieved context | Hard deadline guard; partial results are verified and returned on time |
+| **Measured against it** | — | `demo/eval` reports fact recall vs a chunk-and-summarise baseline on the same LLM |
+
+## Repository layout
+
+| Path | Owner | What it is |
+|---|---|---|
+| `docs/` | both | [SRS](docs/SRS.md), [Architecture](docs/ARCHITECTURE.md) |
+| `contracts/` | both (PR needs both reviews) | File/API schemas + fixture corpus. The **only** coupling between the two halves |
+| `crates/engine/` | Member A | Rust lib: Tantivy BM25, USearch vectors, RRF, regex sweeps, page store |
+| `crates/runtime/` | Member A | Rust lib: RLM tool loop, deadline guard, llama-server client, verifier |
+| `crates/cli/` | Member A | Rust binary `veritas`: `index`, `ask`, `verify`, `serve` |
+| `ingest/` | Member B | PDF → `pages.jsonl` (page router + Docling) |
+| `ledger/` | Member B | `pages.jsonl` → `facts.jsonl`, `contradictions.jsonl`, `summary.json` |
+| `demo/` | Member B | Demo UI + baseline comparison (chunk-and-summarise vs ours) |
+
+Member A = engine and query runtime. Member B = ingestion, fact ledger, demo.
+
+## Target hardware
+
+The demo runs fully offline on one laptop: RTX 4050 Laptop (6 GB VRAM), Ryzen 7 7435HS (8C/16T), 23 GB RAM.
+LLM: `Qwen3.5-4B-Q4_K_M.gguf` (unsloth), served by llama.cpp `llama-server` (CUDA build).
+
+```bash
+~/llama.cpp/build/bin/llama-server -m ~/models/Qwen3.5-4B-Q4_K_M.gguf \
+  -ngl 99 -c 32768 -np 4 --jinja --reasoning-budget 0 --port 8080
+```
+
+## Headline latency targets
+
+| What | Target |
+|---|---|
+| Hard question, end to end | **≤ 20 s p95**, hard cut at the deadline (configurable, shown live in the demo) |
+| Corpus summary | precomputed offline; served in < 200 ms |
+| Engine search call | ≤ 15 ms p95 (≤ 100 ms with query embedding) |
+
+Full budget: [docs/SRS.md#5-latency-requirements](docs/SRS.md#5-latency-requirements).
+
+## Working together
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
