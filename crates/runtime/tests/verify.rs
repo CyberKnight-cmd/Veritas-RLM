@@ -10,7 +10,7 @@ fn root() -> PathBuf {
 
 fn verifier() -> &'static Verifier {
     static V: OnceLock<Verifier> = OnceLock::new();
-    V.get_or_init(|| Verifier::load(&root().join("models/minicheck"), 0.5).unwrap())
+    V.get_or_init(|| Verifier::load(&root().join("models/minicheck"), runtime::verify::DEFAULT_TAU).unwrap())
 }
 
 fn engine() -> &'static engine::Engine {
@@ -67,4 +67,48 @@ fn forty_claims_under_budget() {
     let ms = t.elapsed().as_millis();
     eprintln!("40 claims: {ms} ms");
     assert!(ms < 1500, "{ms} ms");
+}
+
+#[test]
+#[ignore = "needs models/minicheck + BGE-M3"]
+fn multi_page_claim_verifies_against_joined_pages() {
+    let mut c = vec![Claim::new(
+        "Acme's FY2023 revenue from operations was first reported as ₹1,250 crore and later restated as ₹1,205 crore.",
+        vec!["acme-ar-2023:p3".into(), "acme-ar-2024:p2".into()],
+    )];
+    verifier().verify(engine(), &mut c).unwrap();
+    assert_eq!(c[0].verdict, Some(Verdict::Verified), "score {:?}", c[0].score);
+}
+
+/// Prints score distributions for labelled fixture claims; used to pick τ (RT-R6).
+#[test]
+#[ignore = "calibration report"]
+fn calibration_report() {
+    let t = |s: &str, p: &[&str]| Claim::new(s, p.iter().map(|x| x.to_string()).collect());
+    let truths = vec![
+        t("Acme's FY2023 revenue from operations was ₹1,250 crore.", &["acme-ar-2023:p3"]),
+        t("Acme reported revenue from operations of ₹1,410 crore for FY2024.", &["acme-ar-2024:p4"]),
+        t("Acme restated its FY2023 revenue from operations to ₹1,205 crore.", &["acme-ar-2024:p2"]),
+        t("The delivery penalty does not apply when the delay is caused by force majeure as defined in clause 4.2(b).", &["acme-ar-2023:p7"]),
+        t("Deliveries are due within 45 days of the purchase order.", &["acme-ar-2023:p7"]),
+        t("Small enterprises with fewer than 50 employees are exempt.", &["state-policy-2022:p2"]),
+        t("Acme's FY2023 revenue from operations was first reported as ₹1,250 crore and later restated as ₹1,205 crore.", &["acme-ar-2023:p3", "acme-ar-2024:p2"]),
+        t("Acme's revenue from operations rose from ₹1,250 crore in FY2023 to ₹1,410 crore in FY2024.", &["acme-ar-2023:p3", "acme-ar-2024:p4"]),
+    ];
+    let falses = vec![
+        t("Acme's FY2023 revenue was ₹3,000 crore.", &["acme-ar-2023:p3"]),
+        t("Acme's FY2024 revenue from operations was ₹1,250 crore.", &["acme-ar-2024:p4"]),
+        t("The delivery penalty applies even when the delay is caused by force majeure.", &["acme-ar-2023:p7"]),
+        t("Deliveries are due within 90 days of the purchase order.", &["acme-ar-2023:p7"]),
+        t("Small enterprises with fewer than 50 employees must pay the levy.", &["state-policy-2022:p2"]),
+        t("The delivery penalty does not apply for small enterprises with fewer than 50 employees.", &["state-policy-2022:p2"]),
+        t("Acme's FY2023 revenue was never restated.", &["acme-ar-2023:p3", "acme-ar-2024:p2"]),
+        t("Acme's revenue fell from FY2023 to FY2024.", &["acme-ar-2023:p3", "acme-ar-2024:p4"]),
+    ];
+    for (label, mut set) in [("TRUE ", truths), ("FALSE", falses)] {
+        verifier().verify(engine(), &mut set).unwrap();
+        for c in &set {
+            eprintln!("{label} {:.3}  {}", c.score.unwrap(), c.text);
+        }
+    }
 }

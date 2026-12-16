@@ -8,9 +8,11 @@ use std::path::Path;
 use std::sync::Mutex;
 use tokenizers::{PaddingParams, Tokenizer, TruncationParams, TruncationStrategy};
 
+/// Calibrated on 16 labelled fixture claims (false ≤ 0.041, true ≥ 0.256); re-check on the real corpus.
+pub const DEFAULT_TAU: f32 = 0.15;
 const CHUNK_TOKENS: usize = 400;
 const MAX_LEN: usize = 512;
-const BATCH: usize = 16;
+const BATCH: usize = 8;
 
 pub struct Verifier {
     session: Mutex<Session>,
@@ -24,11 +26,24 @@ pub struct Verifier {
 impl Verifier {
     pub fn load(model_dir: &Path, tau: f32) -> Result<Verifier> {
         // CUDA when onnxruntime can load it, otherwise ort falls back to CPU.
-        let ort_err = |e: ort::Error<ort::session::builder::SessionBuilder>| anyhow!("ort: {e}");
-        let session = Session::builder(&engine::ort_env()?)?
-            .with_execution_providers([ort::ep::CUDA::default().build()])
-            .map_err(ort_err)?
-            .commit_from_file(model_dir.join("model.onnx"))?;
+        let model = model_dir.join("model.onnx");
+        let env = engine::ort_env()?;
+        // GPU first; when llama-server leaves too little VRAM the CUDA session fails to allocate, so retry on CPU.
+        let gpu = Session::builder(&env)?
+            .with_execution_providers([ort::ep::CUDA::default()
+                // 6 GB card shared with llama-server: grow the arena only as needed.
+                .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested)
+                .build()
+                .error_on_failure()])
+            .map_err(|e| anyhow!("ort: {e}"))
+            .and_then(|mut b| b.commit_from_file(&model).map_err(|e| anyhow!("ort: {e}")));
+        let session = match gpu {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("verifier: CUDA unavailable ({e}); using CPU");
+                Session::builder(&env)?.commit_from_file(&model)?
+            }
+        };
         let inputs = session.inputs().iter().map(|o| o.name().to_string()).collect();
         let mut raw = Tokenizer::from_file(model_dir.join("tokenizer.json")).map_err(|e| anyhow!(e))?;
         raw.with_truncation(None).map_err(|e| anyhow!(e))?; // the exported tokenizer.json ships with truncation at 512
@@ -77,29 +92,53 @@ impl Verifier {
             }
             let mut s = self.session.lock().map_err(|_| anyhow!("verifier poisoned"))?;
             let res = s.run(feed)?;
-            let (_, logits) = res["logits"].try_extract_tensor::<f32>()?;
+            // fp32 or fp16 export (the fp16 one fits beside llama-server in 6 GB).
+            let logits: Vec<f32> = match res["logits"].try_extract_tensor::<f32>() {
+                Ok((_, l)) => l.to_vec(),
+                Err(_) => res["logits"].try_extract_tensor::<half::f16>()?.1.iter().map(|x| x.to_f32()).collect(),
+            };
             out.extend(logits.chunks(2).map(|z| 1.0 / (1.0 + (z[0] - z[1]).exp()))); // softmax(z)[1]
         }
         Ok(out)
     }
 
-    /// Max score over all chunks of the cited pages (each prefixed with its document title); sets `score` and `verdict`.
+    /// Score = max over every chunk of every cited page (each prefixed with its document title) and, for
+    /// claims citing several pages, over the best chunk of each page joined into one premise.
     pub fn verify(&self, engine: &Engine, claims: &mut [Claim]) -> Result<()> {
+        // Pass 1: single chunks. owner = (claim, page index within the claim).
         let mut pairs = Vec::new();
         let mut owner = Vec::new();
         for (i, c) in claims.iter().enumerate() {
-            for p in engine.read_pages(&c.page_ids)? {
+            for (j, p) in engine.read_pages(&c.page_ids)?.into_iter().enumerate() {
                 // Pages rarely repeat who they are about; the title supplies the entity.
-                let title = p.doc_title.as_deref().unwrap_or(&p.doc_id);
+                let title = p.doc_title.as_deref().unwrap_or(&p.doc_id).to_string();
                 for ch in self.chunk(&p.body()) {
                     pairs.push((format!("Document: {title}\n\n{ch}"), c.text.clone()));
-                    owner.push(i);
+                    owner.push((i, j));
                 }
             }
         }
         let scores = self.score(&pairs)?;
         let mut best = vec![0.0f32; claims.len()];
-        for (i, s) in owner.into_iter().zip(scores) {
+        let mut best_chunk: std::collections::BTreeMap<(usize, usize), (f32, usize)> = Default::default();
+        for (k, (&(i, j), &s)) in owner.iter().zip(&scores).enumerate() {
+            best[i] = best[i].max(s);
+            let e = best_chunk.entry((i, j)).or_insert((s, k));
+            if s > e.0 {
+                *e = (s, k);
+            }
+        }
+        // Pass 2: multi-page claims against their pages' best chunks joined.
+        let mut joined = Vec::new();
+        let mut joined_owner = Vec::new();
+        for (i, c) in claims.iter().enumerate() {
+            let parts: Vec<&str> = best_chunk.range((i, 0)..(i + 1, 0)).map(|(_, &(_, k))| pairs[k].0.as_str()).collect();
+            if parts.len() >= 2 {
+                joined.push((parts.join("\n\n"), c.text.clone()));
+                joined_owner.push(i);
+            }
+        }
+        for (i, s) in joined_owner.into_iter().zip(self.score(&joined)?) {
             best[i] = best[i].max(s);
         }
         for (c, s) in claims.iter_mut().zip(best) {

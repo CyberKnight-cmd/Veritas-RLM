@@ -30,7 +30,7 @@ pub struct RuntimeCfg {
 
 impl Default for RuntimeCfg {
     fn default() -> Self {
-        RuntimeCfg { slots: 4, tau: 0.5, budget: BudgetCfg::default(), decode_tok_s: 45.0 }
+        RuntimeCfg { slots: 4, tau: crate::verify::DEFAULT_TAU, budget: BudgetCfg::default(), decode_tok_s: 45.0 }
     }
 }
 

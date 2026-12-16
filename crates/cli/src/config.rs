@@ -21,7 +21,7 @@ impl Default for Config {
             llm_url: "http://127.0.0.1:8080".into(),
             slots: 4,
             deadline_ms: 20_000,
-            tau: 0.5,
+            tau: runtime::verify::DEFAULT_TAU,
             index_dir: "data/index".into(),
             minicheck_dir: "models/minicheck".into(),
             embed_cache_dir: "models/fastembed".into(),

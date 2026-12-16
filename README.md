@@ -81,7 +81,7 @@ LLM: `Qwen3.5-4B-Q4_K_M.gguf` (unsloth), served by llama.cpp `llama-server` (CUD
 
 ```bash
 ~/llama.cpp/build/bin/llama-server -m ~/models/Qwen3.5-4B-Q4_K_M.gguf \
-  -ngl 99 -c 32768 -np 4 --jinja --reasoning-budget 0 --port 8080
+  -ngl 99 -c 16384 -np 4 -ub 256 --jinja --reasoning-budget 0 --port 8080
 ```
 
 ## Headline latency targets
