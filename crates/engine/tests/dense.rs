@@ -8,7 +8,7 @@ fn paraphrase_finds_revenue_page() {
     let pages: Vec<Page> = load_jsonl(&root.join("contracts/fixtures/pages.jsonl")).unwrap();
     let emb = Embedder::new(&root.join("models/fastembed"), false).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    Dense::build(&pages, &emb, dir.path()).unwrap();
+    Dense::build(&pages, &emb, dir.path(), &mut |_, _| {}).unwrap();
     let dense = Dense::open(dir.path()).unwrap();
     let q = emb.embed(&["how much did Acme earn from sales in 2024".to_string()]).unwrap();
     let hits = dense.search(&q[0], 3).unwrap();
