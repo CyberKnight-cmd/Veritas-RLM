@@ -24,3 +24,23 @@ def test_numeric_match_within_one_percent():
     assert numeric_match("about 1.58 billion", "$1577.00") is False  # unit change is left to the judge
     assert numeric_match("It was 1,560", "$1577.00") is False
     assert numeric_match("anything", "Yes, it is capital intensive") is None
+
+
+def test_baseline_shrinks_context_after_a_400(monkeypatch):
+    import urllib.error
+    from demo import eval as ev
+
+    pages = {f"d:p{i}": {"page_id": f"d:p{i}", "doc_title": "D", "text": "x" * 5000} for i in range(5)}
+    monkeypatch.setattr(ev, "_get", lambda url: [{"page_id": p} for p in pages] if "/search" in url else pages[url.rsplit("/", 1)[1].replace("%3A", ":")])
+    sizes = []
+
+    def chat(llm, messages, schema=None, max_tokens=300):
+        n = len(messages[1]["content"])
+        sizes.append(n)
+        if n > 9000:
+            raise urllib.error.HTTPError("u", 400, "Bad Request", {}, None)
+        return '{"answer": "ok", "page_ids": ["d:p0"]}'
+
+    monkeypatch.setattr(ev, "chat", chat)
+    r = ev.run_baseline("http://api", "http://llm", "q?")
+    assert r["answer"] == "ok" and len(sizes) == 2 and sizes[1] < sizes[0]

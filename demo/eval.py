@@ -8,6 +8,7 @@ import json
 import re
 import statistics
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -16,7 +17,8 @@ from ingest.convert import assign_doc_ids
 
 QUESTIONS = Path("data/financebench/data/financebench_open_source.jsonl")
 BASE_K = 5
-BASE_PAGE_CHARS = 2400  # 5 pages x ~600 tokens fits one 4,096-token llama-server slot
+BASE_PAGE_CHARS = 2000  # 5 pages fit one 4,096-token llama-server slot; table pages tokenize densely
+BASE_MAX_TOKENS = 600
 
 
 def gold_pages(q: dict) -> set[str]:
@@ -100,13 +102,19 @@ def run_baseline(api: str, llm: str, question: str) -> dict:
     hits = _get(f"{api}/search?" + urllib.parse.urlencode({"q": question, "k": BASE_K}))
     ids = [h["page_id"] for h in hits]
     pages = [_get(f"{api}/page/{urllib.parse.quote(i, safe='')}") for i in ids]
-    ctx = "\n\n".join(f"[{p['page_id']}] ({p.get('doc_title', '')})\n{p['text'][:BASE_PAGE_CHARS]}" for p in pages)
     schema = {"type": "object", "required": ["answer", "page_ids"], "properties": {
         "answer": {"type": "string"}, "page_ids": {"type": "array", "items": {"enum": ids}}}}
-    out = json.loads(chat(llm, [
-        {"role": "system", "content": "Answer the question using only the excerpts. Keep numbers exact. Cite the page_ids you used."},
-        {"role": "user", "content": f"{ctx}\n\nQuestion: {question}"},
-    ], schema))
+    for chars in (BASE_PAGE_CHARS, BASE_PAGE_CHARS // 2):  # a 400 means the prompt overflowed the slot: retry shorter
+        ctx = "\n\n".join(f"[{p['page_id']}] ({p.get('doc_title', '')})\n{p['text'][:chars]}" for p in pages)
+        try:
+            out = json.loads(chat(llm, [
+                {"role": "system", "content": "Answer the question using only the excerpts. Keep numbers exact. Cite the page_ids you used."},
+                {"role": "user", "content": f"{ctx}\n\nQuestion: {question}"},
+            ], schema, max_tokens=BASE_MAX_TOKENS))
+            break
+        except urllib.error.HTTPError as e:
+            if e.code != 400 or chars != BASE_PAGE_CHARS:
+                raise
     return {"answer": out["answer"], "cited": out["page_ids"], "retrieved": ids, "wall_ms": round((time.perf_counter() - t0) * 1000)}
 
 
@@ -159,6 +167,27 @@ def summarise(rows: list[dict]) -> dict:
     return out
 
 
+def rerun_baseline(a) -> None:
+    qs = {q["financebench_id"]: q for q in map(json.loads, QUESTIONS.open())}
+    rows = [json.loads(l) for l in a.out.open()]
+    for row in rows:
+        if not row["baseline"].get("error"):
+            continue
+        q = qs[row["id"]]
+        try:
+            r = run_baseline(a.api, a.llm, q["question"])
+        except Exception as e:
+            r = {"answer": "", "cited": [], "retrieved": [], "wall_ms": 0, "error": str(e)}
+        gold = set(row["gold_pages"])
+        r.update(correct=judge(a.llm, q, r["answer"]), cite_hit=page_hit(r["cited"], gold), retr_hit=page_hit(r["retrieved"], gold))
+        row["baseline"] = r
+        print(f"{row['id']}: baseline {'Y' if r['correct'] else 'n'} {r.get('error', '')[:60]}", flush=True)
+    a.out.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    s = summarise(rows)
+    a.out.with_suffix(".summary.json").write_text(json.dumps(s, indent=2))
+    print(json.dumps(s, indent=2))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--api", default="http://127.0.0.1:7070")
@@ -166,7 +195,11 @@ def main() -> None:
     ap.add_argument("--n", type=int, default=150)
     ap.add_argument("--deadline-ms", type=int, default=20000)
     ap.add_argument("--out", type=Path, default=Path("data/eval/results.jsonl"))
+    ap.add_argument("--rerun-baseline", action="store_true", help="re-run only baseline rows that errored")
     a = ap.parse_args()
+    if a.rerun_baseline:
+        rerun_baseline(a)
+        return
     qs = [json.loads(l) for l in QUESTIONS.open()][: a.n]
     a.out.parent.mkdir(parents=True, exist_ok=True)
     done = {json.loads(l)["id"] for l in a.out.open()} if a.out.exists() else set()
