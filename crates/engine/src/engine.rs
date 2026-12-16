@@ -85,11 +85,12 @@ impl Engine {
 
     pub fn open(dir: &Path) -> Result<Engine> {
         let facts_dir = dir.join("facts");
+        let dense = Dense::open(dir)?;
         Ok(Engine {
             store: PageStore::open(dir)?,
             lex: Lexical::open(&dir.join("tantivy"))?,
-            dense: Dense::open(dir)?,
-            emb: Embedder::new(&embed_cache(), false)?,
+            emb: Embedder::with_model(&embed_cache(), false, &dense.model)?,
+            dense,
             facts: facts_dir.exists().then(|| FactsIndex::open(&facts_dir)).transpose()?,
         })
     }

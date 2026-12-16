@@ -24,6 +24,12 @@ pub struct Config {
     /// When set (with `model`), veritas starts llama-server itself if nothing answers at `llm_url`.
     pub llama_server: Option<PathBuf>,
     pub model: Option<PathBuf>,
+    /// Extra llama-server flags for that model (veritas adds -m, -np and --port). The default suits Qwen3-style
+    /// models: drop `--reasoning-budget 0` for a model without a thinking mode, lower `-c` for a short-context one.
+    pub llama_args: Vec<String>,
+    /// fastembed model for new indexes (Hugging Face name); each index remembers its own, so changing this
+    /// needs a re-index (`veritas add` on the workspace) to take effect.
+    pub embed_model: String,
     /// Parallel slots for a llama-server veritas starts; background work leaves two free (one when only two).
     /// More than two leaves the 6 GB card no room for the verifier, which then falls back to the slow CPU.
     pub llm_slots: usize,
@@ -46,6 +52,8 @@ impl Default for Config {
             direct_pages: 0,
             llama_server: None,
             model: None,
+            llama_args: ["-ngl", "99", "-c", "32768", "-ub", "256", "--jinja", "--reasoning-budget", "0"].map(String::from).to_vec(),
+            embed_model: engine::dense::DEFAULT_MODEL.into(),
             llm_slots: 2,
         }
     }

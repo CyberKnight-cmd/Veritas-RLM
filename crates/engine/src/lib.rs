@@ -1,4 +1,4 @@
-mod dense;
+pub mod dense;
 mod engine;
 mod facts;
 pub mod lexical;

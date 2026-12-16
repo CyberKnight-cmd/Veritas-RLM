@@ -150,9 +150,10 @@ fn ensure_llm(cfg: &Config) -> Result<()> {
     };
     let port = cfg.llm_url.rsplit(':').next().unwrap_or("8080").trim_end_matches('/');
     let log = std::fs::File::create("data/llama.log")?;
-    // 32k context split over the slots: 16k each at 2 slots fits the largest answer and summary prompts (~4.7k).
+    // Default llama_args give 32k context split over the slots: 16k each at 2 slots fits the largest prompts (~4.7k).
     std::process::Command::new(bin)
-        .args(["-m", &model.display().to_string(), "-ngl", "99", "-c", "32768", "-np", &cfg.llm_slots.to_string(), "-ub", "256", "--jinja", "--reasoning-budget", "0", "--port", port])
+        .args(["-m", &model.display().to_string(), "-np", &cfg.llm_slots.to_string(), "--port", port])
+        .args(&cfg.llama_args)
         .stdout(log.try_clone()?)
         .stderr(log)
         .spawn()
@@ -195,6 +196,7 @@ async fn main() -> Result<()> {
         cfg.at_workspace(w);
     }
     std::env::set_var("VERITAS_EMBED_CACHE", &cfg.embed_cache_dir);
+    std::env::set_var("VERITAS_EMBED_MODEL", &cfg.embed_model);
 
     match cli.cmd {
         Cmd::Index { pages, facts, out, facts_only } => match (facts_only, pages, facts) {

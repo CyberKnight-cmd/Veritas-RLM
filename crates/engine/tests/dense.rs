@@ -14,3 +14,11 @@ fn paraphrase_finds_revenue_page() {
     let hits = dense.search(&q[0], 3).unwrap();
     assert!(hits.iter().any(|(id, _)| id == "acme-ar-2024:p4"), "{hits:?}");
 }
+
+#[test]
+fn embedders_are_chosen_by_name_with_their_dimensions() {
+    assert_eq!(engine::dense::model_info("BAAI/bge-m3").unwrap().1, 1024);
+    assert_eq!(engine::dense::model_info("xenova/BGE-small-en-v1.5").unwrap().1, 384, "names match case-insensitively");
+    let e = engine::dense::model_info("no/such-model").unwrap_err().to_string();
+    assert!(e.contains("BAAI/bge-m3"), "the error lists what is supported: {e}");
+}
