@@ -152,7 +152,12 @@ async fn eval_handler(State(s): State<AppState>) -> Json<serde_json::Value> {
     let rows: Vec<serde_json::Value> = std::fs::read_to_string(dir.join("results.jsonl"))
         .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
         .unwrap_or_default();
-    Json(json!({"summary": read_json("results.summary.json"), "retrieval": read_json("retrieval.json"), "rows": rows}))
+    let mut names: Vec<PathBuf> = std::fs::read_dir(dir.join("passes"))
+        .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect())
+        .unwrap_or_default();
+    names.sort();
+    let passes: Vec<serde_json::Value> = names.iter().filter_map(|p| serde_json::from_slice(&std::fs::read(p).ok()?).ok()).collect();
+    Json(json!({"summary": read_json("results.summary.json"), "retrieval": read_json("retrieval.json"), "rows": rows, "passes": passes}))
 }
 
 async fn summary_handler(State(s): State<AppState>) -> Response {

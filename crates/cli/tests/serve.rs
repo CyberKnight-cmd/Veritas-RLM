@@ -170,10 +170,14 @@ async fn eval_results_served_from_eval_dir() {
     let ev = tempfile::tempdir().unwrap();
     std::fs::write(ev.path().join("results.summary.json"), r#"{"n": 150}"#).unwrap();
     std::fs::write(ev.path().join("results.jsonl"), "{\"id\": \"q1\"}\n").unwrap();
+    std::fs::create_dir(ev.path().join("passes")).unwrap();
+    std::fs::write(ev.path().join("passes/v2.json"), r#"{"pass": "v2"}"#).unwrap();
+    std::fs::write(ev.path().join("passes/v1.json"), r#"{"pass": "v1"}"#).unwrap();
     let (url, _m) = serve_with(cli::serve::Dirs { eval: ev.path().into(), ..Default::default() }).await;
     let v = get_json(format!("{url}/eval")).await;
     assert_eq!(v["summary"], json!({"n": 150}));
     assert_eq!(v["rows"], json!([{"id": "q1"}]));
+    assert_eq!(v["passes"], json!([{"pass": "v1"}, {"pass": "v2"}]), "pass history in order");
 }
 
 #[tokio::test]

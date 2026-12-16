@@ -176,6 +176,11 @@ mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1
 
   <section id="eval">
     <div class="cards" id="evalCards"></div>
+    <div class="panel" style="margin-bottom:16px" id="passPanel" hidden>
+      <h2>How the architecture improved, pass by pass</h2>
+      <p class="muted small" style="margin-top:0">Each pass fixes the largest failure bucket of the one before, measured on the same fixed 50-question sample (every 3rd FinanceBench question).</p>
+      <div class="tablewrap"><table id="passTable"></table></div>
+    </div>
     <div class="panel" style="margin-bottom:16px">
       <h2>Finding the right page: recall of the gold evidence page</h2>
       <div class="tablewrap"><table id="retrTable"></table></div>
@@ -448,6 +453,16 @@ async function loadEval() {
     const names = { bm25: "BM25 only", dense: "Dense (BGE-M3) only", hybrid: "Hybrid (BM25 + dense, RRF 1:3)", ledger: "Ledger lookup" };
     $("#retrTable").innerHTML = `<tr><th>Retriever</th>${ks.map(k => `<th>R@${k}</th>`).join("")}<th>p50</th></tr>` +
       Object.entries(rt.modes).map(([m, v]) => `<tr><td>${names[m] || m}</td>${ks.map(k => `<td class="num">${pct(v.recall[k])}</td>`).join("")}<td class="num">${v.p50_ms.toFixed(0)} ms</td></tr>`).join("");
+  }
+  const ps = (evalData.passes || []).filter(p => p.sample);
+  if (ps.length) {
+    $("#passPanel").hidden = false;
+    const b0 = ps[ps.length - 1].sample;
+    const cols = ["no answer", "retrieval miss", "read miss", "wrong despite gold page"];
+    $("#passTable").innerHTML = `<tr><th>Pass</th><th>What changed</th><th>Correct</th><th>Cited gold page</th><th>p50</th><th>p95</th>${cols.map(c => `<th>${c}</th>`).join("")}</tr>` +
+      ps.map(p => { const m = p.sample; return `<tr><td><b>${esc(p.pass)}</b></td><td class="small">${esc(p.note)}</td><td class="num">${m.correct}/${m.n}</td><td class="num">${m.cited_gold_page}</td>
+        <td class="num">${(m.p50_ms / 1000).toFixed(1)} s</td><td class="num">${(m.p95_ms / 1000).toFixed(1)} s</td>${cols.map(c => `<td class="num">${m.buckets[c]}</td>`).join("")}</tr>`; }).join("") +
+      `<tr class="muted"><td>baseline</td><td class="small">chunk-and-summarise: dense top-5 pages, one LLM call</td><td class="num">${b0.baseline_correct}/${b0.n}</td><td></td><td class="num">${(b0.baseline_p50_ms / 1000).toFixed(1)} s</td><td colspan="5"></td></tr>`;
   }
   drawRows("all");
   $("#evalFilter").onclick = e => { const b = e.target.closest("button"); if (!b) return; $("#evalFilter .on").classList.remove("on"); b.classList.add("on"); drawRows(b.dataset.f); };
