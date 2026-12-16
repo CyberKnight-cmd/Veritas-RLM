@@ -16,7 +16,7 @@ const BATCH: usize = 8;
 
 pub struct Verifier {
     session: Mutex<Session>,
-    /// Kept to rebuild the session on CPU when the GPU runs out of memory mid-run.
+    /// The CPU model, to rebuild the session on when the GPU runs out of memory mid-run.
     model: std::path::PathBuf,
     on_cpu: std::sync::atomic::AtomicBool,
     tok: Tokenizer,
@@ -24,6 +24,14 @@ pub struct Verifier {
     raw: Tokenizer,
     inputs: Vec<String>,
     tau: f32,
+}
+
+/// The model the CPU runs: an fp32 export in `<dir>-fp32` when there is one (ONNX Runtime has no fast fp16
+/// kernels on CPU, so the fp16 export that fits the GPU is ~3x slower there), else the same model.
+pub fn cpu_model(model_dir: &Path) -> std::path::PathBuf {
+    let name = model_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let fp32 = model_dir.with_file_name(format!("{name}-fp32")).join("model.onnx");
+    if fp32.exists() { fp32 } else { model_dir.join("model.onnx") }
 }
 
 fn logits(s: &mut Session, feed: Vec<(String, Tensor<i64>)>) -> Result<Vec<f32>> {
@@ -54,7 +62,7 @@ impl Verifier {
             Err(e) => {
                 // The full ort error is a page of text; the cause is nearly always llama-server holding the VRAM.
                 eprintln!("verifier: GPU busy, using CPU ({})", e.to_string().lines().next().unwrap_or_default().chars().take(80).collect::<String>());
-                (Session::builder(&env)?.commit_from_file(&model)?, true)
+                (Session::builder(&env)?.commit_from_file(cpu_model(model_dir))?, true)
             }
         };
         let inputs = session.inputs().iter().map(|o| o.name().to_string()).collect();
@@ -64,7 +72,7 @@ impl Verifier {
         tok.with_truncation(Some(TruncationParams { max_length: MAX_LEN, strategy: TruncationStrategy::OnlyFirst, ..Default::default() }))
             .map_err(|e| anyhow!(e))?;
         tok.with_padding(Some(PaddingParams::default()));
-        Ok(Verifier { session: Mutex::new(session), model, on_cpu: on_cpu.into(), tok, raw, inputs, tau })
+        Ok(Verifier { session: Mutex::new(session), model: cpu_model(model_dir), on_cpu: on_cpu.into(), tok, raw, inputs, tau })
     }
 
     pub fn token_len(&self, text: &str) -> usize {
@@ -207,7 +215,18 @@ pub fn figures_on_page(claim: &str, pages: &[impl AsRef<str>]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::figures_on_page;
+    use super::{cpu_model, figures_on_page};
+
+    #[test]
+    fn the_cpu_fallback_prefers_an_fp32_export_beside_the_fp16_one() {
+        let t = tempfile::tempdir().unwrap();
+        let (fp16, fp32) = (t.path().join("minicheck"), t.path().join("minicheck-fp32"));
+        std::fs::create_dir_all(&fp16).unwrap();
+        assert_eq!(cpu_model(&fp16), fp16.join("model.onnx"), "no fp32 export: the CPU runs the one there is");
+        std::fs::create_dir_all(&fp32).unwrap();
+        std::fs::write(fp32.join("model.onnx"), b"").unwrap();
+        assert_eq!(cpu_model(&fp16), fp32.join("model.onnx"));
+    }
 
     const BESTBUY: &str = "Square Footage\nTotal square footage 38,658 39,011\nStores 1,238";
     const JPM: &str = "Reductions:\nSales 52 9\nTotal reductions 1,036 1,194";

@@ -267,7 +267,7 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
     let verifier = ctx.verifier.clone();
     let engine = ctx.engine.clone();
     let vtx = tx.clone();
-    let verify_task = tokio::spawn(async move {
+    let mut verify_task = tokio::spawn(async move {
         let mut out: Vec<(usize, Verdict, f32)> = Vec::new();
         let mut busy = Duration::ZERO;
         while let Some(first) = claim_rx.recv().await {
@@ -319,7 +319,10 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
     drop(ctx_tx);
 
     // 5. Collect verdicts until the deadline; anything unscored stays unverified.
-    match within(b.deadline, verify_task).await {
+    let verdicts = within(b.deadline, &mut verify_task).await;
+    // A verifier still running at the deadline (slow CPU fallback) must not hold the event stream open.
+    verify_task.abort();
+    match verdicts {
         Some(Ok((scored, busy))) => {
             t.verify = ms(busy);
             for (i, verdict, score) in scored {

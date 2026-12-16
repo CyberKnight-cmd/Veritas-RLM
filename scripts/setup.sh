@@ -107,6 +107,10 @@ ok "$MODEL"
 
 step "7/8 Verifier (MiniCheck, exported to ONNX)"
 [ -f models/minicheck/model.onnx ] || bash tools/export_minicheck.sh models/minicheck
+# The fp16 export fits the GPU; when the GPU is full the verifier falls back to the CPU, where fp32 is ~3x faster.
+if [ "$(wc -c < models/minicheck/model.onnx)" -lt 1200000000 ] && [ ! -f models/minicheck-fp32/model.onnx ]; then
+  bash tools/export_minicheck.sh models/minicheck-fp32 --cpu
+fi
 ok "models/minicheck"
 
 step "8/8 Configuration"
