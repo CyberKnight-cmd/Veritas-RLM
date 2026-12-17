@@ -53,7 +53,7 @@ impl Default for Config {
             direct_pages: 8,
             llama_server: None,
             model: None,
-            llama_args: ["-ngl", "99", "-c", "32768", "-ub", "256", "--jinja", "--reasoning-budget", "0"].map(String::from).to_vec(),
+            llama_args: ["-ngl", "99", "-c", "16384", "-ub", "256", "--jinja", "--reasoning-budget", "0"].map(String::from).to_vec(),
             embed_model: engine::dense::DEFAULT_MODEL.into(),
             llm_slots: 2,
         }

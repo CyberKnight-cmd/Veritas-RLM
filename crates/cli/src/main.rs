@@ -150,7 +150,8 @@ fn ensure_llm(cfg: &Config) -> Result<()> {
     };
     let port = cfg.llm_url.rsplit(':').next().unwrap_or("8080").trim_end_matches('/');
     let log = std::fs::File::create("data/llama.log")?;
-    // Default llama_args give 32k context split over the slots: 16k each at 2 slots fits the largest prompts (~4.7k).
+    // Default llama_args give 16k context split over the slots: 8k each at 2 slots fits the largest prompts (~4.7k);
+    // 32k left a 6 GB card no room for the verifier, which then ran on the CPU and pushed answers to the deadline.
     std::process::Command::new(bin)
         .args(["-m", &model.display().to_string(), "-np", &cfg.llm_slots.to_string(), "--port", port])
         .args(&cfg.llama_args)
@@ -232,7 +233,8 @@ async fn main() -> Result<()> {
         }
         Cmd::Verify { input, out } => {
             let engine = engine::Engine::open(&cfg.index_dir)?;
-            let v = Verifier::load(&cfg.minicheck_dir, cfg.tau)?;
+            // Only background work (summaries) calls this: stay off the GPU the app's questions need.
+            let v = Verifier::load_cpu(&cfg.minicheck_dir, cfg.tau)?;
             let mut claims: Vec<Claim> = engine::load_jsonl(&input)?;
             v.verify(&engine, &mut claims)?;
             let mut f = std::io::BufWriter::new(std::fs::File::create(&out)?);

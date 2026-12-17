@@ -84,6 +84,11 @@ impl Engine {
     }
 
     pub fn open(dir: &Path) -> Result<Engine> {
+        anyhow::ensure!(
+            dir.join("pages.bin").exists(),
+            "no search index at {} yet: add documents first (veritas add <PDFs> --workspace <dir>), or wait for the one being added",
+            dir.display()
+        );
         let facts_dir = dir.join("facts");
         let dense = Dense::open(dir)?;
         Ok(Engine {
@@ -152,6 +157,11 @@ impl Engine {
         let Some(f) = &self.facts else { return Ok(Vec::new()) };
         let hits = f.search(query, limit)?;
         if hits.is_empty() { f.browse(query, limit) } else { Ok(hits) }
+    }
+
+    /// Distinct documents (page ids only, no text: about a millisecond per 10k pages).
+    pub fn doc_count(&self) -> usize {
+        self.store.page_ids().iter().map(|id| crate::lexical::doc_of(id)).collect::<std::collections::HashSet<_>>().len()
     }
 
     /// Reads every page once (about 0.1 s per 10k pages); callers cache it.

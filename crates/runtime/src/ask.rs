@@ -20,6 +20,20 @@ const VERIFY_BATCH: usize = 8;
 const VERIFY_WAIT: Duration = Duration::from_millis(200);
 const LEDGER_FACTS: usize = 20;
 const LEDGER_PAGES: usize = 3;
+const SEARCH_HITS: usize = 20;
+
+/// The first `n` distinct pages of the plan, read directly. Never limited by the slot count: slots bound
+/// parallel extraction calls, which direct reading does not make (slots 4 -> 2 once cut 8 pages to 6).
+fn direct_ids(tasks: &[SubTask], n: usize) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    tasks.iter().flat_map(|t| t.page_ids.iter().cloned()).filter(|id| seen.insert(id.clone())).take(n).collect()
+}
+
+/// Hits allowed per document: 4 keeps one filing from crowding out the rest, but a set of one or two
+/// documents must still fill the reading list.
+fn per_doc_cap(docs: usize) -> usize {
+    4.max(SEARCH_HITS.div_ceil(docs.max(1)))
+}
 
 /// One ledger row as a fact line for the planner and synthesis.
 fn ledger_line(f: &engine::Fact) -> String {
@@ -206,10 +220,11 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
         Plan::Tasks(tasks) => tasks,
         _ => {
             let t0 = std::time::Instant::now();
-            let found = ctx.engine.hybrid_search(question, 20, 4).unwrap_or_default();
+            let cap = per_doc_cap(ctx.engine.doc_count());
+            let found = ctx.engine.hybrid_search(question, SEARCH_HITS, cap).unwrap_or_default();
             let entry = crate::answer::TraceEntry {
                 tool: "hybrid_search".into(),
-                args: serde_json::json!({"query": question, "top_k": 20, "per_doc_cap": 4}),
+                args: serde_json::json!({"query": question, "top_k": SEARCH_HITS, "per_doc_cap": cap}),
                 elapsed_ms: ms(t0.elapsed()),
                 result_count: found.len(),
             };
@@ -224,9 +239,8 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
         }
     };
 
-    // 3. Parallel extraction within the slot count. Contradictions come from the ledger, computed offline across
-    // every filing; the runtime LLM diff it replaces was the 7 s straggler and often paired a claim with itself.
-    tasks.truncate(ctx.cfg.slots.min(MAX_TASKS));
+    // 3. Read the planned pages, directly or through parallel extraction within the slot count. Contradictions come
+    // from the ledger, computed offline across every filing; the runtime LLM diff it replaces was the 7 s straggler.
     let conflicts: Vec<Conflict> = ctx
         .engine
         .ledger_conflicts(&ledger)
@@ -247,13 +261,13 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
     let t0 = Instant::now();
     let store = ctx.engine.store();
     let sub_facts = if ctx.cfg.direct_pages > 0 {
-        let mut seen = std::collections::HashSet::new();
-        let ids: Vec<String> = tasks.iter().flat_map(|t| t.page_ids.iter().cloned()).filter(|id| seen.insert(id.clone())).take(ctx.cfg.direct_pages).collect();
-        ids.iter()
+        direct_ids(&tasks, ctx.cfg.direct_pages)
+            .iter()
             .filter_map(|id| store.get(id))
             .map(|p| Extracted { text: prompts::focus_window(&p.body(), question, DIRECT_CHARS), page_id: p.page_id })
             .collect()
     } else {
+        tasks.truncate(ctx.cfg.slots.min(MAX_TASKS));
         sub_llm_batch(&ctx.llm, store, tasks, until).await
     };
     t.sub_llm = ms(t0.elapsed());
@@ -341,4 +355,23 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
     let a = answer(if cut { Status::DeadlineCut } else { Status::Complete }, claims, conflicts, t, trace);
     emit(Event::Done(a.clone())).await;
     a
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::subtask::SubTask;
+
+    #[test]
+    fn direct_reading_takes_every_planned_page_up_to_the_setting() {
+        let task = |ids: &[&str]| SubTask { instruction: String::new(), page_ids: ids.iter().map(|s| s.to_string()).collect() };
+        let plan = [task(&["a:p1", "a:p2", "a:p3"]), task(&["a:p4", "a:p2", "a:p5"]), task(&["a:p6", "a:p7", "a:p8"]), task(&["a:p9"])];
+        assert_eq!(super::direct_ids(&plan, 8), ["a:p1", "a:p2", "a:p3", "a:p4", "a:p5", "a:p6", "a:p7", "a:p8"]);
+    }
+
+    #[test]
+    fn a_single_document_is_not_capped_below_the_reading_list() {
+        assert_eq!(super::per_doc_cap(1), 20);
+        assert_eq!(super::per_doc_cap(2), 10);
+        assert_eq!(super::per_doc_cap(84), 4, "many documents: no filing crowds out the rest");
+    }
 }
