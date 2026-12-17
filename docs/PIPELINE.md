@@ -34,7 +34,9 @@ continues in `veritas add`) while questions are answered.
 - **Never redo work.** Conversions are cached by file hash, narrative extraction logs every page it has read,
   and an unchanged set keeps its index. Re-running any step after a crash resumes it.
 - **Never break a working workspace.** A new index is built beside the old one (`index.new/`) and swapped in by
-  renaming; questions in flight finish on the old one.
+  renaming; questions in flight finish on the old one. Windows will not rename a folder another program has open,
+  so there `index` is a directory junction to the current build (`index.1`, `index.2`, …): the swap replaces the
+  junction, and an older build is deleted once nothing has it open.
 
 ## 1. Copy
 

@@ -8,26 +8,8 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 from contracts.validate import validate_obj
-from ingest.convert import assign_doc_ids, convert_pdf, ocr_pages, scanned_pages, sha256
-
-
-def _cached(pdf, doc_id, cache):
-    key = cache / f"{sha256(pdf)}.jsonl" if cache else None
-    if key and key.exists():
-        recs = [json.loads(l) for l in key.open(encoding="utf-8")]
-        return [dict(r, doc_id=doc_id, page_id=f"{doc_id}:p{r['page_no']}") for r in recs]
-    return None
-
-
-def _store(pdf, recs, cache):
-    if cache:
-        (cache / f"{sha256(pdf)}.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs), encoding="utf-8")
-    return recs
-
-
-def _one(args):
-    pdf, doc_id, corpus, cache, ocr = args
-    return _store(pdf, convert_pdf(pdf, doc_id, corpus, ocr=ocr), cache)
+from ingest.convert import assign_doc_ids, convert_pdf, ocr_pages, scanned_pages
+from ingest.jobs import cached as _cached, convert_one as _one, store as _store
 
 
 def main() -> int:

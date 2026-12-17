@@ -52,7 +52,7 @@ def test_validate_rejects_bad_record():
 
 def _run(corpus: Path, out: Path, *extra):
     return subprocess.run([sys.executable, "-m", "ingest", "--corpus", str(corpus), "--out", str(out), "--no-ocr", *extra],
-                          capture_output=True, text=True, cwd=Path(__file__).parents[1])
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=Path(__file__).parents[1])
 
 
 def test_cli_skips_corrupt_pdf(pdfs, tmp_path):
@@ -96,7 +96,7 @@ def test_scanned_pages_of_one_file_are_ocrd_in_chunks_across_workers(pdfs, tmp_p
     pdfs.scanned("corpus/scan.pdf", 3)
     out = tmp_path / "pages.jsonl"
     r = subprocess.run([sys.executable, "-m", "ingest", "--corpus", str(corpus), "--out", str(out), "--workers", "2", "--ocr-chunk", "1"],
-                       capture_output=True, text=True, cwd=Path(__file__).parents[1])
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=Path(__file__).parents[1])
     assert r.returncode == 0, r.stderr
     recs = [json.loads(l) for l in out.open()]
     assert [x["page_no"] for x in recs] == [1, 2, 3]

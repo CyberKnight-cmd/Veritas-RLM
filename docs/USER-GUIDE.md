@@ -32,7 +32,10 @@ scripts/setup.sh
 | 7 | Exports the verifier, MiniCheck, to ONNX (fp16 for the GPU, plus fp32 for the CPU fallback) |
 | 8 | Writes `veritas.toml` for your hardware and warms up the embedder |
 
-Needs: Linux or macOS (Windows through WSL2), about 25 GB of disk, 16 GB of RAM. An NVIDIA GPU with 6 GB makes
+On Windows, run `powershell -ExecutionPolicy Bypass -File scripts\setup.ps1` instead: the same steps, with
+`winget` for the build tools. The commands below are the same with `target\release\veritas.exe`.
+
+Needs: Linux, macOS or Windows 10/11, about 25 GB of disk, 16 GB of RAM. An NVIDIA GPU with 6 GB makes
 answers take seconds; without a GPU everything works, slower (the deadline is set to 90 s). Internet is needed
 only during setup.
 

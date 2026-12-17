@@ -280,6 +280,32 @@ fn load_summary(p: &std::path::Path) -> Option<Summary> {
     std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
+/// A PDF viewer on Windows: SumatraPDF opens at the page, then Edge (on every Windows 10/11; its viewer honours
+/// #page=N), else the default PDF app via Explorer (first page).
+#[cfg(windows)]
+fn windows_viewer(path: &std::path::Path, n: &str, have: impl Fn(&str) -> bool) -> (String, Vec<String>) {
+    let full = std::fs::canonicalize(path).unwrap_or(path.to_path_buf()).display().to_string();
+    let full = full.strip_prefix(r"\\?\").unwrap_or(&full).to_string();
+    let env_dir = |v: &str| std::env::var_os(v).map(std::path::PathBuf::from);
+    let sumatra = env_dir("LOCALAPPDATA").map(|d| d.join(r"SumatraPDF\SumatraPDF.exe")).filter(|p| p.is_file());
+    if have("SumatraPDF.exe") || sumatra.is_some() {
+        let bin = sumatra.map_or("SumatraPDF.exe".into(), |p| p.display().to_string());
+        return (bin, vec!["-page".into(), n.into(), full]);
+    }
+    let edge = ["ProgramFiles(x86)", "ProgramFiles"].into_iter().filter_map(env_dir).map(|d| d.join(r"Microsoft\Edge\Application\msedge.exe")).find(|p| p.is_file());
+    if let Some(edge) = edge {
+        let url: String = full.chars().map(|c| match c {
+            '\\' => "/".into(),
+            ' ' => "%20".into(),
+            '#' => "%23".into(),
+            '%' => "%25".into(),
+            c => c.to_string(),
+        }).collect();
+        return (edge.display().to_string(), vec![format!("file:///{url}#page={n}")]);
+    }
+    ("explorer.exe".into(), vec![full])
+}
+
 impl App {
     pub fn new(ctx: Arc<Ctx>, rt: tokio::runtime::Handle, tx: mpsc::Sender<Msg>, opts: Opts) -> App {
         let pairs = ctx.engine.all_conflicts().unwrap_or_default();
@@ -597,7 +623,11 @@ impl App {
         let path = self.corpus.join(&p.source_path);
         let n = p.page_no.to_string();
         let have = |bin: &str| std::env::var_os("PATH").is_some_and(|ps| std::env::split_paths(&ps).any(|d| d.join(bin).is_file()));
+        #[cfg(windows)]
+        let (bin, args) = windows_viewer(&path, &n, have);
+        #[cfg(not(windows))]
         let url = format!("file://{}#page={n}", std::fs::canonicalize(&path).unwrap_or(path.clone()).display());
+        #[cfg(not(windows))]
         let (bin, args): (&str, Vec<String>) = if have("zathura") {
             ("zathura", vec!["-P".into(), n.clone(), path.display().to_string()])
         } else if have("okular") {
@@ -609,7 +639,7 @@ impl App {
         } else {
             ("xdg-open", vec![path.display().to_string()])
         };
-        let ok = std::process::Command::new(bin).args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok();
+        let ok = std::process::Command::new(&bin).args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_ok();
         self.flash(if ok { format!("opened {} p.{n} in {bin}", p.doc_id) } else { format!("could not start {bin}") });
     }
 

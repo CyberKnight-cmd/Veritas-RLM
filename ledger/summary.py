@@ -127,7 +127,7 @@ def verify_bullets(s: dict, veritas_bin: str = "target/release/veritas", index: 
             src, dst = Path(d) / "claims.jsonl", Path(d) / "verdicts.jsonl"
             src.write_text("".join(json.dumps({"text": b["text"], "page_ids": b["page_ids"]}) + "\n" for b in bullets))
             subprocess.run([veritas_bin, "--index", index, "verify", "--in", str(src), "--out", str(dst)], check=True, capture_output=True)
-            for b, v in zip(bullets, map(json.loads, dst.open())):
+            for b, v in zip(bullets, map(json.loads, dst.open(encoding="utf-8"))):
                 b["verdict"], b["score"] = v.get("verdict", "unverified"), v.get("score", 0.0)
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"warning: verifier unavailable ({e}); bullets marked unverified", file=sys.stderr)
@@ -153,7 +153,7 @@ def run(facts_path: Path, contradictions_path: Path | None, pages_path: Path, ou
     for p in map(json.loads, pages_path.open(encoding="utf-8")):
         titles.setdefault(p["doc_id"], p.get("doc_title") or p["doc_id"])
         page_count += 1
-    contra = [json.loads(l) for l in contradictions_path.open()] if contradictions_path and contradictions_path.exists() else []
+    contra = [json.loads(l) for l in contradictions_path.open(encoding="utf-8")] if contradictions_path and contradictions_path.exists() else []
 
     def one(doc_id: str) -> dict:
         try:
@@ -167,5 +167,5 @@ def run(facts_path: Path, contradictions_path: Path | None, pages_path: Path, ou
     s = assemble(summarise_corpus(chat, docs, contra), docs, page_count, sum(map(len, by_doc.values())))
     s = verify_bullets(s, veritas_bin, index)
     validate_obj(s, "summary")
-    out.write_text(json.dumps(s, ensure_ascii=False, indent=1))
+    out.write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
     return s
