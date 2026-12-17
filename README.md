@@ -245,6 +245,10 @@ target\release\veritas.exe open data\testset\india-finance
 in the app's add prompt. If you already have llama.cpp, set `$env:LLAMA_SERVER` to your `llama-server.exe`
 before running setup.
 
+`open` makes a workspace under `data/workspaces/<name>` (named after the file or folder) on your machine; to come
+back to it later without reprocessing, run `veritas tui --workspace data/workspaces/<name>` (`veritas.exe` and
+backslashes on Windows).
+
 Everything after setup is offline. [User guide](docs/USER-GUIDE.md) ·
 [troubleshooting](docs/TROUBLESHOOTING.md) · [HTTP API](docs/API.md).
 
