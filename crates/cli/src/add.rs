@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 /// `file://` URIs (percent-encoded) and a leading `~` are all understood.
 pub fn parse_paths(input: &str) -> Vec<PathBuf> {
     let input = input.trim();
+    // On Windows `\` separates folders (C:\Users\me\report.pdf); elsewhere it escapes the next character.
+    let quoting: &[char] = if cfg!(windows) { &['\'', '"'] } else { &['\'', '"', '\\'] };
     // An unquoted path with spaces, typed by hand, is still one path.
-    if !input.contains(['\'', '"', '\\']) && expand(input).exists() {
+    if !input.contains(quoting) && expand(input).exists() {
         return vec![expand(input)];
     }
     let (mut out, mut cur, mut quote, mut esc) = (Vec::new(), String::new(), None, false);
@@ -17,7 +19,7 @@ pub fn parse_paths(input: &str) -> Vec<PathBuf> {
             (true, _, _) => (cur.push(ch), esc = false).1,
             (false, Some(q), _) if ch == q => quote = None,
             (false, Some(_), _) => cur.push(ch),
-            (false, None, '\\') => esc = true,
+            (false, None, '\\') if !cfg!(windows) => esc = true,
             (false, None, '\'' | '"') => quote = Some(ch),
             (false, None, c) if c.is_whitespace() => out.extend((!cur.is_empty()).then(|| std::mem::take(&mut cur))),
             (false, None, _) => cur.push(ch),
@@ -33,9 +35,15 @@ pub fn expand(token: &str) -> PathBuf {
         return PathBuf::from(percent_decode(uri));
     }
     match token.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => PathBuf::from(format!("{}{rest}", std::env::var("HOME").unwrap_or_default())),
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => PathBuf::from(format!("{}{rest}", home())),
+        Some(rest) if cfg!(windows) && rest.starts_with('\\') => PathBuf::from(format!("{}{rest}", home())),
         _ => PathBuf::from(token),
     }
+}
+
+/// `$HOME`; on Windows, where only shells like Git Bash set it, `%USERPROFILE%`.
+fn home() -> String {
+    std::env::var("HOME").or_else(|e| if cfg!(windows) { std::env::var("USERPROFILE") } else { Err(e) }).unwrap_or_default()
 }
 
 fn percent_decode(s: &str) -> String {
@@ -65,7 +73,7 @@ pub fn sources(input: &str) -> Result<Vec<PathBuf>, String> {
 
 /// Longest unambiguous completion of a partly typed path (directories end in `/`).
 pub fn complete(partial: &str) -> String {
-    let (dir, stem) = match partial.rfind('/') {
+    let (dir, stem) = match partial.rfind(|c| c == '/' || (cfg!(windows) && c == '\\')) {
         Some(i) => (&partial[..=i], &partial[i + 1..]),
         None => ("", partial),
     };
@@ -262,12 +270,56 @@ fn ledger_and_index(ws: &Path, stage: Stage, note: &mut impl FnMut(Note)) -> Res
         })?;
         record_pages(&pages, &fresh)?;
     }
-    // An open engine keeps reading the old files through its handles, so swap by rename, never in place.
-    if index.exists() {
-        std::fs::rename(&index, &old)?;
-    }
-    std::fs::rename(&fresh, &index)?;
+    swap_in(&index, &fresh, &old)?;
     Ok(n)
+}
+
+/// Puts the new index in place. An open engine keeps reading the old files through its handles, so swap by
+/// rename, never in place.
+#[cfg(unix)]
+fn swap_in(index: &Path, fresh: &Path, old: &Path) -> Result<()> {
+    if index.exists() {
+        std::fs::rename(index, old)?;
+    }
+    std::fs::rename(fresh, index)?;
+    Ok(())
+}
+
+/// Windows refuses to rename a folder while any program has a file in it open (the app, `veritas serve`), so
+/// `index` is a directory junction (no admin rights needed) to the current build, `index.<n>`: swapping replaces
+/// the junction, and a build folder is deleted once nothing has it open any more.
+#[cfg(windows)]
+fn swap_in(index: &Path, fresh: &Path, _old: &Path) -> Result<()> {
+    let ws = index.parent().context("index has no parent folder")?;
+    let generation = |n: u32| ws.join(format!("index.{n}"));
+    let free = |skip: Option<&Path>| (1..).map(generation).find(|p| !p.exists() && Some(p.as_path()) != skip).unwrap();
+    let new = free(None);
+    std::fs::rename(fresh, &new)?;
+    match std::fs::symlink_metadata(index) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::remove_dir(index)?, // the junction only, not its target
+        Ok(_) => {
+            // An index built before junctions: a real folder, which can only move while nothing has it open.
+            std::fs::rename(index, free(Some(&new)))
+                .context("the search index is open in another veritas window (the app or veritas serve): close it and add again")?
+        }
+        Err(_) => {}
+    }
+    let target = std::path::absolute(&new)?;
+    let ok = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(index).arg(&target)
+        .stdout(std::process::Stdio::null()).status()?.success();
+    anyhow::ensure!(ok, "could not link {} to {}", index.display(), target.display());
+    // Older builds: a folder that can be renamed is one nobody has open; delete those, keep the rest for next time.
+    for e in std::fs::read_dir(ws)?.flatten() {
+        let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        let is_generation = name.strip_prefix("index.").is_some_and(|n| n.parse::<u32>().is_ok());
+        if is_generation && p != new && e.file_type().is_ok_and(|t| t.is_dir()) {
+            let trash = ws.join(format!("index.trash.{name}"));
+            if std::fs::rename(&p, &trash).is_ok() {
+                let _ = std::fs::remove_dir_all(&trash);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn pages_digest(pages: &Path) -> Option<String> {
@@ -363,10 +415,12 @@ fn s(p: &Path) -> String {
 }
 
 /// CPU priority for pipeline work (OCR, extraction, embedding): the app and its questions always come first.
+#[cfg(unix)]
 const BACKGROUND_NICE: i32 = 10;
 
 /// Lowers the calling thread (Linux: threads have their own priority; threads it starts, like the
 /// embedder's pool, inherit it). The app's own thread is left alone.
+#[cfg(unix)]
 fn yield_cpu() {
     // SAFETY: setpriority only reads its integer arguments; who = 0 is the calling thread on Linux.
     unsafe {
@@ -374,11 +428,44 @@ fn yield_cpu() {
     }
 }
 
+/// Windows: lowers the calling thread only; threads started later (the embedder's pool) keep normal priority.
+#[cfg(windows)]
+fn yield_cpu() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+    }
+    const THREAD_PRIORITY_LOWEST: i32 = -2;
+    // SAFETY: GetCurrentThread returns a pseudo-handle for this thread; nothing is freed.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+}
+
+/// `nice -n 10 uv run --no-sync python`: the pipeline's Python steps at background CPU priority.
+#[cfg(unix)]
+fn python_command() -> std::process::Command {
+    let mut c = std::process::Command::new("nice");
+    c.args(["-n", &BACKGROUND_NICE.to_string(), "uv", "run", "--no-sync", "python"]);
+    c
+}
+
+/// Windows has no `nice`: the process starts in the below-normal priority class, which its children (the OCR
+/// workers) inherit. UTF-8 mode so file names and page text survive the pipe whatever the system code page.
+#[cfg(windows)]
+fn python_command() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+    let mut c = std::process::Command::new("uv");
+    c.args(["run", "--no-sync", "python"]).env("PYTHONUTF8", "1").creation_flags(BELOW_NORMAL_PRIORITY_CLASS);
+    c
+}
+
 /// Runs an offline Python step (`uv run --no-sync python …` from the repo root), handing each stderr line to `line`.
 fn python(args: &[&str], mut line: impl FnMut(&str)) -> Result<()> {
     use std::io::BufRead;
-    let mut child = std::process::Command::new("nice")
-        .args(["-n", &BACKGROUND_NICE.to_string(), "uv", "run", "--no-sync", "python"])
+    let mut child = python_command()
         .args(args)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -411,6 +498,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(not(windows))] // shell escapes (`a\ b`) and $HOME; windows_paths_keep_their_backslashes covers Windows
     fn pasted_and_dropped_paths_are_understood() {
         let home = std::env::var("HOME").unwrap();
         assert_eq!(parse_paths("  '/tmp/a b.pdf'\n"), [PathBuf::from("/tmp/a b.pdf")]);
@@ -462,6 +550,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn windows_paths_keep_their_backslashes() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("annual report.pdf"), t.path().join("budget.pdf"));
+        std::fs::write(&a, b"%PDF").unwrap();
+        std::fs::write(&b, b"%PDF").unwrap();
+        assert_eq!(parse_paths(&a.display().to_string()), [a.clone()], "typed by hand, unquoted, with a space");
+        assert_eq!(parse_paths(&format!("\"{}\" {}", a.display(), b.display())), [a.clone(), b.clone()], "as dropped onto Windows Terminal");
+        let base = t.path().display().to_string();
+        assert_eq!(complete(&format!("{base}\\bud")), format!("{base}\\budget.pdf"));
+    }
+
+    #[test]
     fn prompt_input_is_checked_before_anything_runs() {
         assert_eq!(sources("  "), Err("type, paste or drag in a PDF or a folder".to_string()));
         assert_eq!(sources("'/no/such.pdf'"), Err("not found: /no/such.pdf".to_string()));
@@ -473,7 +574,6 @@ mod tests {
 
     #[test]
     fn an_index_copy_shares_files_but_leaves_out_the_facts() {
-        use std::os::unix::fs::MetadataExt;
         let t = tempfile::tempdir().unwrap();
         let (src, dst) = (t.path().join("index"), t.path().join("index.new"));
         std::fs::create_dir_all(src.join("tantivy")).unwrap();
@@ -482,13 +582,63 @@ mod tests {
         std::fs::write(src.join("tantivy/seg"), b"s").unwrap();
         std::fs::write(src.join("facts/f"), b"f").unwrap();
         link_tree(&src, &dst, "facts").unwrap();
-        let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
-        assert_eq!(ino(&src.join("vectors.usearch")), ino(&dst.join("vectors.usearch")), "hard link, not a copy");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
+            assert_eq!(ino(&src.join("vectors.usearch")), ino(&dst.join("vectors.usearch")), "hard link, not a copy");
+        }
+        #[cfg(windows)]
+        {
+            // A write through one name shows through the other only when both are the same file.
+            std::fs::write(src.join("vectors.usearch"), b"w").unwrap();
+            assert_eq!(std::fs::read(dst.join("vectors.usearch")).unwrap(), b"w", "hard link, not a copy");
+        }
         assert!(dst.join("tantivy/seg").exists());
         assert!(!dst.join("facts").exists(), "facts are rebuilt, never written through a shared link");
     }
 
     #[test]
+    #[cfg(windows)]
+    fn the_index_is_swapped_while_a_reader_holds_it_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let (index, fresh, old) = (t.path().join("index"), t.path().join("index.new"), t.path().join("index.old"));
+        let build = |tag: &str| {
+            std::fs::create_dir_all(&fresh).unwrap();
+            std::fs::write(fresh.join("vectors.usearch"), tag).unwrap();
+        };
+        // An index from before junctions: a real folder, not open.
+        std::fs::create_dir_all(&index).unwrap();
+        std::fs::write(index.join("vectors.usearch"), "v0").unwrap();
+        build("v1");
+        swap_in(&index, &fresh, &old).unwrap();
+        assert!(std::fs::symlink_metadata(&index).unwrap().file_type().is_symlink(), "index is now a junction");
+        assert_eq!(std::fs::read_to_string(index.join("vectors.usearch")).unwrap(), "v1");
+        // A reader (the app) holds the current build open the way Windows programs do, without delete sharing.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 /* FILE_SHARE_READ */).open(index.join("vectors.usearch")).unwrap();
+        build("v2");
+        swap_in(&index, &fresh, &old).unwrap();
+        assert_eq!(std::fs::read_to_string(index.join("vectors.usearch")).unwrap(), "v2", "new readers see the new build");
+        let builds = || std::fs::read_dir(t.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("index.")).count();
+        assert_eq!(builds(), 2, "the build still open is kept");
+        drop(held);
+        build("v3");
+        swap_in(&index, &fresh, &old).unwrap();
+        assert_eq!(std::fs::read_to_string(index.join("vectors.usearch")).unwrap(), "v3");
+        assert_eq!(builds(), 1, "builds nobody has open are deleted");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn pipeline_steps_run_at_background_priority() {
+        let mut class = String::new();
+        python(&["-c", "import ctypes, sys; k = ctypes.windll.kernel32; k.GetCurrentProcess.restype = ctypes.c_void_p; k.GetPriorityClass.argtypes = [ctypes.c_void_p]; print(k.GetPriorityClass(k.GetCurrentProcess()), file=sys.stderr)"], |l| class = l.to_string()).unwrap();
+        assert_eq!(class, "16384", "OCR and extraction must yield the CPU to the app: priority class {class} (BELOW_NORMAL is 16384)");
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn pipeline_steps_run_at_background_priority() {
         let mut nice = String::new();
         python(&["-c", "import os, sys; print(os.nice(0), file=sys.stderr)"], |l| nice = l.to_string()).unwrap();

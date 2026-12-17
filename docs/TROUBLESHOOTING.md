@@ -60,7 +60,11 @@ Re-run `scripts/setup.sh`; it resumes. For a corporate proxy, set `HTTPS_PROXY`.
 `.venv` and re-run. For the Rust build, `rustup update`.
 
 **Windows**
-Use WSL2 (Ubuntu) and run everything inside it. Native Windows is not supported.
+Run `scripts\setup.ps1` from PowerShell (`powershell -ExecutionPolicy Bypass -File scripts\setup.ps1`); WSL2 is
+not needed. If the build fails with a linker error, the Visual Studio C++ Build Tools are missing or incomplete:
+install the "Desktop development with C++" workload and re-run. The verifier's GPU export needs an NVIDIA driver
+that reports CUDA 12 or 13 (`nvidia-smi`); without it setup exports the CPU model and everything still works.
+Use Windows Terminal, so that dropping a file onto the window pastes its path.
 
 ## Logs
 

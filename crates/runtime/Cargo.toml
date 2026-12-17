@@ -13,9 +13,16 @@ half = "2"
 ort = { version = "=2.0.0-rc.15", features = ["cuda", "half"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokenizers = "0.23"
 tokio = { version = "1", features = ["full"] }
 evalexpr = "14.0.0"
+
+[target.'cfg(not(windows))'.dependencies]
+tokenizers = "0.23"
+
+# Windows: without the default `esaxx_fast` (C++ built against the static CRT, which fails to link beside
+# ONNX Runtime's dynamic CRT). It only speeds up training tokenizers; loading and running one is unchanged.
+[target.'cfg(windows)'.dependencies]
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -192,6 +192,30 @@ More in [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Quick start
 
+### What you need
+
+| | Minimum | Recommended |
+|---|---|---|
+| OS | Linux (x86_64, arm64), macOS (Apple silicon) or Windows 10/11 (x64) | Linux or Windows with an NVIDIA GPU |
+| RAM | 16 GB | 16 GB or more |
+| GPU | none: everything runs on the CPU, answers take tens of seconds (deadline 90 s) | NVIDIA, 6 GB VRAM or more: answers in seconds (median 12 s on FinanceBench, 20 s deadline). 12 GB+ runs 4 model slots instead of 2. AMD/Intel work through Vulkan |
+| Disk | about 25 GB: models ~7 GB, Python packages 4-10 GB (more with CUDA PyTorch), the Rust build ~3.5 GB, download caches the rest | SSD |
+| Network | only during setup | |
+
+**Models: not in this repository.** `models/` is in `.gitignore`, so no weights are ever committed; the setup
+script downloads them on each machine (about 7 GB in all):
+
+| Role | Default | Can be replaced by |
+|---|---|---|
+| LLM (answers, ledger, summaries) | Qwen3.5-4B, Q4_K_M GGUF, 2.7 GB (Apache-2.0) | any instruction-tuned GGUF model run by llama.cpp, **4B parameters or more**: below 4B the model cannot read dense tables or follow the claim format reliably. Bigger is better if your GPU holds it |
+| Embedder (search) | BGE-M3, 2.3 GB (MIT) | any fastembed model (`embed_model`) |
+| Verifier (✓ / ?) | MiniCheck-DeBERTa-v3-Large, ONNX (MIT) | any ONNX claim/evidence classifier |
+
+To use your own LLM, point `model` (and if needed `llama_args`) in `veritas.toml` at the `.gguf` file; see
+[docs/MODELS.md](docs/MODELS.md).
+
+### Linux and macOS
+
 ```bash
 git clone https://github.com/CyberKnight-cmd/Veritas-RLM.git && cd Veritas-RLM
 scripts/setup.sh                                    # installs what is missing, builds, fetches the models (~25 GB)
@@ -201,8 +225,27 @@ scripts/get-sample.sh && target/release/veritas open data/testset/india-finance 
 
 `setup.sh` is idempotent and picks the right llama.cpp build (CUDA, Vulkan, Metal or CPU) and settings for the
 machine. Tested from a fresh clone on Linux with an NVIDIA GPU; macOS, AMD/Intel GPUs and CPU-only are handled
-but untested; Windows through WSL2. 16 GB RAM; a 6 GB NVIDIA GPU gives answers in seconds, a CPU in tens of
-seconds. Everything after setup is offline. [User guide](docs/USER-GUIDE.md) ·
+but untested.
+
+### Windows (native, no WSL)
+
+In PowerShell, from the folder you cloned into:
+
+```powershell
+git clone https://github.com/CyberKnight-cmd/Veritas-RLM.git; cd Veritas-RLM
+powershell -ExecutionPolicy Bypass -File scripts\setup.ps1         # the same 8 steps as setup.sh
+target\release\veritas.exe open "$HOME\Downloads\report.pdf"      # or a folder; digital or scanned
+powershell -ExecutionPolicy Bypass -File scripts\get-sample.ps1    # the 1,816-page set, then:
+target\release\veritas.exe open data\testset\india-finance
+```
+
+`setup.ps1` installs what is missing through `winget` (Visual Studio C++ Build Tools, Git, CMake), then Rust,
+`uv`, the Windows llama.cpp build for your GPU (CUDA 13 or 12, Vulkan or CPU) and the models, and writes
+`veritas.toml`. It is idempotent like `setup.sh`. Use Windows Terminal: files dragged onto it become paths
+in the app's add prompt. If you already have llama.cpp, set `$env:LLAMA_SERVER` to your `llama-server.exe`
+before running setup.
+
+Everything after setup is offline. [User guide](docs/USER-GUIDE.md) ·
 [troubleshooting](docs/TROUBLESHOOTING.md) · [HTTP API](docs/API.md).
 
 ## Reproducing the results

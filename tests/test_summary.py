@@ -1,7 +1,22 @@
 import json
+import sys
 
 from contracts.validate import validate_obj
 from ledger import summary
+
+
+def fake_veritas(tmp_path, body: str) -> str:
+    """A stand-in `veritas` binary running `body` (Python, with os and sys imported), on Linux and Windows alike."""
+    script = tmp_path / "veritas.py"
+    script.write_text("import os, sys\n" + body, encoding="utf-8")
+    if sys.platform == "win32":
+        fake = tmp_path / "veritas.cmd"
+        fake.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+    else:
+        fake = tmp_path / "veritas"
+        fake.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n")
+        fake.chmod(0o755)
+    return str(fake)
 
 
 def fact(fid, metric, value, period="FY2018", kind="number", qualifier="none"):
@@ -57,9 +72,10 @@ def test_contradiction_becomes_bullet():
 
 
 def test_verifier_skips_conflict_bullets(tmp_path):
-    fake = tmp_path / "veritas"  # answers "verified" for every claim it is sent
-    fake.write_text("#!/bin/sh\nsed 's/.*/{\"verdict\": \"verified\", \"score\": 0.9}/' \"$5\" > \"$7\"\n")
-    fake.chmod(0o755)
+    fake = fake_veritas(tmp_path, (  # answers "verified" for every claim it is sent: --index I verify --in SRC --out DST
+        "a = sys.argv[1:]\n"
+        "n = len(open(a[4], encoding='utf-8').readlines())\n"
+        "open(a[6], 'w', encoding='utf-8').write('{\"verdict\": \"verified\", \"score\": 0.9}\\n' * n)\n"))
     s = {"corpus": {"title": "c", "bullets": [
         {"text": "A and B disagree.", "fact_ids": ["a:p1:f1", "b:p1:f1"], "page_ids": ["a:p1", "b:p1"], "conflict": True},
         {"text": "Capex was 1,577.", "fact_ids": ["a:p2:f1"], "page_ids": ["a:p2"]}]}, "documents": []}
@@ -74,10 +90,9 @@ def test_missing_verifier_marks_unverified(tmp_path):
 
 
 def test_verifier_reads_the_given_index(tmp_path):
-    fake = tmp_path / "veritas"  # records its arguments, answers "verified"
-    fake.write_text("#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/args\"\n"
-                    "for a; do out=$a; done\nprintf '{\"verdict\": \"verified\", \"score\": 0.9}\\n' > \"$out\"\n")
-    fake.chmod(0o755)
+    fake = fake_veritas(tmp_path, (  # records its arguments, answers "verified"
+        "open(os.path.join(os.path.dirname(sys.argv[0]), 'args'), 'w').write(' '.join(sys.argv[1:]))\n"
+        "open(sys.argv[-1], 'w').write('{\"verdict\": \"verified\", \"score\": 0.9}\\n')\n"))
     s = {"corpus": {"title": "c", "bullets": [{"text": "t", "fact_ids": ["a:p1:f1"], "page_ids": ["a:p1"]}]}, "documents": []}
     summary.verify_bullets(s, veritas_bin=str(fake), index="data/workspaces/x/index")
     assert (tmp_path / "args").read_text().split()[:3] == ["--index", "data/workspaces/x/index", "verify"]
