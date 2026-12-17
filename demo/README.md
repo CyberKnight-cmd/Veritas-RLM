@@ -19,7 +19,7 @@ what proves it works: the benchmark corpus, the evaluation against a RAG baselin
 ```bash
 demo/fetch_corpus.sh                                    # FinanceBench corpus
 target/release/veritas serve &                          # the API the eval talks to
-uv run python -m demo.eval --out data/eval/run.jsonl    # ~50 min for 150 questions on a 6 GB laptop GPU
+uv run python -m demo.eval --out data/eval/run.jsonl    # ~70 min for 150 questions (both systems) on a 6 GB laptop GPU
 uv run python -m demo.failures --pass mypass --results data/eval/run.jsonl
 
 scripts/get-sample.sh && target/release/veritas add data/testset/india-finance --workspace data/workspaces/india-finance

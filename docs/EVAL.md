@@ -1,138 +1,197 @@
 # Evaluation
 
-Two corpora: **FinanceBench**, the public benchmark the design was tuned on, and an **unseen 1,816-page set**
-of Indian public-finance documents, half of them 1950s-80s photocopies, used only to test.
+Three kinds of evidence: **FinanceBench**, the public benchmark the design was developed on, against a RAG
+baseline on the same model; an **unseen 1,816-page set** of Indian public-finance documents, a third of them
+1950s photocopies; and **PDFs taken from the internet** with nothing tuned. Every run's answers, citations and
+timings are stored in `data/eval/`.
 
-## 1. FinanceBench: Veritas against RAG, same model
+## 1. FinanceBench: Veritas against RAG on the same model
 
-**Setup.** FinanceBench's 150 open-source questions over the 84 SEC filings they cite (12,013 pages, about
-10 million tokens; [demo/CORPUS.md](../demo/CORPUS.md)). Every system uses the same model (Qwen3.5-4B Q4_K_M on
-llama.cpp) on the same laptop (RTX 4050, 6 GB). Answers are graded against the gold answers: a numeric match
-within 1% (with percentage/ratio and rounding equivalence), otherwise an LLM judge with a strict rubric.
-`demo/eval.py` runs it; every answer, citation and timing is in `data/eval/full150.jsonl`.
+### Setup
 
-- **Veritas**: the shipped defaults: ledger rows for the question, then the 8 best pages from hybrid search,
-  each read through a 2,000-character window centred on the question's terms; arithmetic computed by the
-  runtime; every claim verified; 20 s deadline.
-- **RAG baseline**: dense top-5 pages by BGE-M3 (the same embeddings Veritas uses), the first 2,000
-  characters of each (or the whole page, third column), one LLM call that answers from them and cites pages.
-  The usual "chat with your documents" design.
+- **Questions**: FinanceBench's 150 open-source questions ([Islam et al., 2023](https://arxiv.org/abs/2311.11944)),
+  in three types of 50: *metrics-generated* (figures from the statements, often with arithmetic),
+  *domain-relevant* (analyst judgement), *novel-generated* (open-ended).
+- **Corpus**: the 84 SEC filings they cite, 12,013 pages (about 10 million tokens), **all in one index** (the
+  paper's hard "shared vector store" setting, not one store per filing). [demo/CORPUS.md](../demo/CORPUS.md)
+- **Hardware and model**: one laptop (RTX 4050 6 GB, Ryzen 7 7435HS, 23 GB RAM); Qwen3.5-4B Q4_K_M on
+  llama.cpp for every system and for the judge.
+- **Veritas**: the shipped defaults: ledger rows for the question, the 8 best pages from hybrid search, each read
+  through a 2,000-character window; computed arithmetic; every claim verified; 20 s deadline.
+- **RAG baseline**: dense top-5 pages by BGE-M3 (the same embeddings), the first 2,000 characters of each (or the
+  whole page, in a second variant), one LLM call that answers from them and cites pages. The usual
+  "chat with your documents" design.
+- **Grading** (`demo/eval.py`): a numeric shortcut accepts an answer only when the set of figures it states equals
+  the gold answer's (1 % tolerance, rounding of the gold's last decimal, % ⇄ ratio, scale words such as
+  "million" must agree; years are ignored); everything else goes to an LLM judge with a strict rubric ("a wrong
+  number, wrong direction, or refusal is incorrect"). Page metrics compare cited and read pages to the gold
+  evidence page.
 
-| | **Veritas** | RAG baseline, pages cut to 2,000 chars | RAG baseline, full pages |
-|---|---:|---:|---:|
-| **Correct, all 150** | **80 (53%)** | 64 (43%) | 64 (43%)¹ |
-| Statement figures and calculations ("metrics", 50) | **29** | 13 | 12 |
-| Analyst judgement ("domain", 50) | 25 | 29 | 28 |
-| Open-ended ("novel", 50) | **26** | 22 | 24 |
-| Cited the gold page | **72** | 62 | 62 |
-| Gold page among the pages read | **113** | 71 | 69 |
-| Answer time, p50 / p95 | 12.1 s / 20.0 s² | 3.8 s / 8.1 s | 4.9 s / 9.5 s |
-| Answers past the 20 s deadline | **0**³ | no deadline | no deadline |
-| Claims verified ✓ | 142 of 404 | n/a | n/a |
+### Result (run v10)
 
-¹ 7 of the 150 full-page prompts did not fit even a 16k-token context and count as wrong.
-² Measured with about 1 GB of the 6 GB GPU held by another program, which pushed the verifier onto slow
-fallbacks: writing the answer took the usual 7.0 s (p50), verification 4.0 s instead of 0.7 s. On a free GPU
-the 50-question sample ran at 7.4 s p50 / 10.6 s p95 (pass v5 below).
-³ The slowest answer took 20.005 s. 34 answers were cut at the deadline while being verified; their claims
-are returned, unverified, and 14 of them are correct.
+| | **Veritas** | RAG baseline |
+|---|---:|---:|
+| **Correct, all 150** | **66 (44%)** | 48 (32%) |
+| Metrics-generated (50) | **28** | 12 |
+| Novel-generated (50) | **21** | 16 |
+| Domain-relevant (50) | 17 | 20 |
+| Read the gold page | **113** | 71 |
+| Cited the gold page | **69** | 62 |
+| Answer time p50 / p95 / slowest | 8.9 s / 20.0 s / 20.026 s | 3.8 s / 7.8 s / 11.9 s |
+| Cut at the 20 s deadline | 19 (claims kept, unchecked ones marked `?`) | no deadline |
+| Prompts trimmed to fit a slot / verifier GPU fallbacks (recovered) | 3 / 10 | |
+| Claims verified ✓ | 194 of 405 | n/a |
 
-**Published reference points** (FinanceBench paper, Islam et al. 2023, same 150 questions, human-graded):
-GPT-4-Turbo with a shared vector store over all filings 19%; with a store per filing (told which filing) 50%;
-with the whole filing in its context window 79%; handed the right page 85%. Those are a far larger model, so
-the comparison that isolates the design is Veritas against the baseline on the same 4B model.
+On this 6 GB card the verifier still runs out of GPU memory now and then beside the model server (10 times in
+this run); each time it finished on the CPU and was back on the GPU within a minute. In all 19 deadline cuts the
+answer was fully written by 3.6-13.3 s and verification ran out the clock, which points at verification, slowed
+in those minutes, rather than writing. On a free GPU, answers on unseen PDFs took 2-11 s.
 
-**What the numbers say.**
+The full-page baseline variant (whole pages instead of 2,000 characters) scored 50 / 150 when re-graded on the
+v8 run: reading more of the same five pages does not fix what retrieval missed.
 
-- **The ledger wins where RAG is weakest.** Questions that need figures from financial statements and some
-  arithmetic: 29 of 50 against 12-13. The ledger finds the exact line items across years, and the runtime,
-  not the model, does the arithmetic.
-- **Finding is mostly solved; reading is the ceiling.** Veritas reached the gold page for 113 of 150
-  questions (RAG: 69-71) and answered 80 correctly. Of the 70 misses, 40 had the gold page and misread it
-  or reasoned wrongly from it, 19 never found it, and 11 gave no answer: most of the gap is the 4B model
-  reading dense tables, which a bigger model closes without any change to the design.
-- **Judgement questions are a draw** (25 against 28-29): when the answer is an opinion over a whole filing,
-  reading the five most similar pages does as well as anything a 4B model can do.
-- **The first full run (v1) scored 59/150**; the passes below are how it got to 80.
+**Published reference points** (FinanceBench paper, same 150 questions, human-graded, GPT-4-Turbo): shared
+vector store 19 %; one store per filing (told which filing) 50 %; the whole filing in the context window 79 %;
+handed the gold page 85 %. Those use a far larger model; the comparison that isolates the design is Veritas
+against the baseline on the same 4B model.
 
-### How we got here (50-question sample, every third question)
+### What the numbers say
 
-Each change was kept only if it moved the sample; the TUI's Eval tab shows these with their miss buckets.
+- **The ledger wins where RAG is weakest.** On statement figures with arithmetic, 28 against 12: the ledger
+  holds the exact line items across years, and the program, not the model, does the arithmetic.
+- **Finding is mostly solved; reading is the ceiling.** Veritas read the gold page for 113 questions (RAG:
+  71). Of its 84 misses, 50 had the gold page among the pages read and got it wrong, 26 never
+  found it, and 8 gave no answer. A bigger model closes most of the remaining gap without any change to
+  the design.
+- **Judgement questions are a draw.** When the answer is an opinion over a whole filing, reading the most
+  similar pages does about as well as anything a 4B model can do.
 
-| Pass | Change | Correct | Baseline | p50 |
+### The grader, and why every number was re-graded
+
+An outside review found that the original numeric shortcut accepted an answer whenever the gold answer's
+**first** number appeared **anywhere** in it: `$100` passed for `$100 million`, "the prior year was 100, but the
+answer is 300" passed for gold `100`, and `200` passed for `200 and 500`. It inflated both systems (Veritas's
+answers carry more context figures, so it could favour Veritas more). The shortcut now requires the two sets of
+figures to match exactly, with scale words (`tests/test_eval_grader.py`), and every stored run was re-judged:
+
+| Run | Veritas, old grader → strict | RAG, old → strict |
+|---|---:|---:|
+| v1 (all 150) | 59 → 50 | 62 → 47 |
+| v8 (all 150) | 80 → 66 | 64 → 48 |
+| v8 full-page baseline | | 64 → 50 |
+
+Of the 14 Veritas answers that flipped to wrong in v8, 11 were genuinely wrong (for example Amcor's adjusted
+EBITDA given as 540 instead of 2,018) and 3 were correct or partly correct answers the judge now rejects (for
+example Block's revenue growth of 101.5 %). So the strict numbers are, if anything, slightly low for both systems.
+
+## 2. How the design got here (ablations)
+
+Each change was judged on a fixed 50-question sample (every third question, company-balanced) when it was made,
+with the old grader. All numbers below are re-graded with the strict one. Run-to-run noise on 50 questions is
+about ±2, so only v5 stands clearly apart; v7 onwards are kept for what they fix on other documents (prose-heavy
+sets, single documents, robustness), not for this sample.
+
+| Pass | Change | Veritas | RAG | p50 |
 |---|---|---:|---:|---:|
-| v1 | ledger of statement tables; root planner (2 tool turns); reads top 8 pages | 21/50 | 23 | 11.8 s |
-| v2 | planner off; 12 pages through 4 parallel extraction calls | 19/50 | 23 | 8.8 s |
-| v3 | synthesis reads 8 page excerpts directly, no extraction calls | 19/50 | 24 | 3.6 s |
-| v4 | up to 3 ledger pages interleaved with search hits | 20/50 | 24 | 3.6 s |
-| **v5** | **arithmetic written as `{= expr}` and computed by the runtime, not the model** | **27/50** | 24 | 7.4 s |
-| v6 | answer first, at most 3 claims (reverted: faster, less correct) | 24/50 | 24 | 5.5 s |
-| v7 | + narrative facts from prose (LLM pass over every page) | 25/50 | 24 | 6.6 s |
-| v8 | all 150 (above): v5 + figure check, year fix, deadline-safe verifier; GPU partly taken | 24/50 (80/150) | 24 | 12.1 s |
+| v1 | ledger of statement tables; root planner (2 tool turns); reads top 8 pages | 16 | 16 | 11.8 s |
+| v2 | planner off; 12 pages through 4 parallel extraction calls | 14 | 16 | 8.8 s |
+| v3 | synthesis reads 8 page excerpts directly, no extraction calls | 15 | 16 | 3.6 s |
+| v4 | up to 3 ledger pages interleaved with search hits | 13 | 16 | 3.6 s |
+| **v5** | **arithmetic written as `{= expr}` and computed by the runtime** | **19** | 16 | 7.4 s |
+| v6 | answer first, at most 3 claims (reverted: faster, less correct) | 15 | 16 | 5.5 s |
+| v7 | + narrative facts from prose (LLM pass over every page) | 16 | 16 | 6.6 s |
+| v8 | v5 + figure check; GPU shared with another program; reading list cut to 6 pages by a bug | 16 | 16 | 12.1 s |
+| v9 | bugs from the internet-PDF test fixed (below); 8 pages again | 17 | 16 | 11.1 s |
+| v10 | + prompts trimmed to fit, verifier returns to the GPU | 17 | 16 | 8.9 s |
 
-v5 is what ships; v7 and v8 sit within the run-to-run noise of a 50-question sample (±2-3 questions). v7's narrative facts did not move FinanceBench, which asks mostly for statement figures the
-table pass already holds: checking the gold page of every v5 miss, the narrative ledger held the answer for 1
-of 16. They stay for prose-heavy sets and for the summary, built in the background so they never block questions.
+- **Computed arithmetic (v5) is the largest single gain**, on the questions where small models fail most.
+- **The planner and per-page extraction calls (v1, v2) cost time without buying accuracy** with a 4B model, so
+  the default is a fixed plan. They remain available (`planner_turns`, `direct_pages = 0`) for larger models.
+- **Narrative facts (v7) did not move FinanceBench**, which asks mostly for statement figures the table pass
+  already holds (for 1 of 16 v5 misses did the narrative ledger hold the answer). They stay for prose-heavy sets
+  and the summary, and are built in the background so they never block questions.
 
-**Where the misses are** (all 150, v8): 20 read the gold page and misread it, 20 had it and answered wrong,
-19 never found it, 11 gave no answer. On statement-figure questions retrieval never missed (0 of 50).
+## 3. Unseen set: 1,816 pages, a third of them photocopies from the 1950s
 
-## 2. Unseen set: 1,816 pages, a third of them scanned in the 1950s
-
-**Setup.** `scripts/get-sample.sh` (sources in [demo/CORPUS.md](../demo/CORPUS.md)): Union Budget 2026-27
-documents and the Economic Survey 2025-26 (digital, bilingual), plus RBI and parliamentary reports from
-1958-1987 (336 pages with no text layer, read by OCR). Added with one command, nothing tuned for it.
-Questions with answers checked by hand against the pages: `demo/india-finance.tsv`, run by `demo/check.py`.
-
-Final run: the full ledger and summary in place, 20 s deadline, nothing else on the model.
+**Setup.** `scripts/get-sample.sh` ([sources](../demo/CORPUS.md)): Union Budget 2026-27 documents and the
+Economic Survey 2025-26 (digital, bilingual), plus RBI and parliamentary reports from 1958-1987 (336 pages with no
+text layer, read by OCR). Added with one command, nothing tuned. Questions with answers checked by hand against
+the pages: `demo/india-finance.tsv`, run by `demo/check.py`.
 
 | # | Question | Source | Correct | Time |
 |---|---|---|:-:|---:|
-| 1 | Fiscal deficit 2026-27 (BE) and its share of GDP | Budget at a Glance | ½ (4.3% right, ₹ amount missing) | 4.9 s |
-| 2 | Fall in agricultural production, 1957-58 | **1958 scan** | ✅ 8.4% | 9.5 s |
+| 1 | Fiscal deficit 2026-27 (BE) and its share of GDP | Budget at a Glance | ½ (4.3 % right, ₹ amount missing) | 4.9 s |
+| 2 | Fall in agricultural production, 1957-58 | **1958 scan** | ✅ 8.4 % | 9.5 s |
 | 3 | Defence allocation 2026-27 | Budget | ✅ ₹5,94,585 cr | 9.1 s |
-| 4 | Fiscal deficit / GDP, 2024-25 to 2026-27 | Budget at a Glance | ✅ 4.8% → 4.3% | 5.7 s |
+| 4 | Fiscal deficit / GDP, 2024-25 to 2026-27 | Budget at a Glance | ✅ 4.8 % → 4.3 % | 5.7 s |
 | 5 | Total expenditure 2026-27 | Budget | ✅ ₹53,47,315 cr | 4.4 s |
 | 6 | Effective capital expenditure 2026-27 | Budget | ✅ ₹17,14,523 cr | 4.1 s |
 | 7 | Interest payments 2026-27 | Budget | ❌ summed a sub-table | 20.0 s |
-| 8 | Revenue and effective revenue deficit / GDP | Budget at a Glance | ✅ 1.5%, 0.3% | 11.7 s |
+| 8 | Revenue and effective revenue deficit / GDP | Budget at a Glance | ✅ 1.5 %, 0.3 % | 11.7 s |
 | 9 | Expected foodgrain output 1958-59 | **1958 scan** | ✅ 73 million tons | 5.6 s |
 | 10 | Rice output 1958-59 | **1958 scan** | ✅ 29.7 million tons | 17.4 s |
-| 11 | Fall in US industrial output, 1958 | **1958 scan** | ❌ quoted another figure (11.0%) | 5.4 s |
-| 12 | Brazil's discount rate change | **1958 scan** | ✅ 6% → 8% | 9.0 s |
-| 13 | Real GDP growth nowcast, Q3 FY26 | Economic Survey | ✅ 7% | 5.4 s |
+| 11 | Fall in US industrial output, 1958 | **1958 scan** | ❌ quoted another figure (11.0 %) | 5.4 s |
+| 12 | Brazil's discount rate change | **1958 scan** | ✅ 6 % → 8 % | 9.0 s |
+| 13 | Real GDP growth nowcast, Q3 FY26 | Economic Survey | ✅ 7 % | 5.4 s |
 | 14 | Corporation tax 2026-27 (BE) | Receipt Budget | ✅ ₹12,31,000 cr | 18.0 s |
 
-**11 of 14 correct** (plus one half right), 4 of 5 on the 1958 photocopies; 13 of 14 cite the right
-document; 23 of 28 claims verified ✓; median 7.4 s, slowest 20.0 s (the deadline).
+**11 of 14 correct** (plus one half right), 4 of 5 on the 1958 photocopies; 13 of 14 cite the right document;
+23 of 28 claims verified; median 7.4 s. The same three questions missed before and after the background ledger
+pass, so all three are reading errors on the right document. The whole set took 45 minutes to become searchable
+(22 of them OCR of a 298-page scan) and 2 h 11 min more for the ledger (3,260 narrative facts, 15,296 in all) and
+a summary of 68 points over 10 documents, **61 of them verified**.
 
-- **Nothing was tuned for this set**: one command added it, and the questions were written from the pages
-  afterwards. The same three questions missed before and after the background ledger pass (11/14 both
-  times, the first at a 60 s deadline while that pass was running), so all three misses are reading errors on
-  the right document, not missing information.
-- **The whole set, unattended**: 45 minutes to searchable (22 of them OCR of the 298-page 1958 scan),
-  then 2 h 11 min of background ledger work (3,260 narrative facts from prose and scans, 15,296 facts in all)
-  ending in a summary of 68 points over 10 documents, **61 of them verified (90%)**.
+## 4. PDFs from the internet, nothing tuned
 
-## 3. Time
+The test of whether the software, not the benchmark, works: take PDFs nobody prepared, add them the way a user
+would, ask questions written from the documents afterwards, and fix the software wherever it failed rather than
+tuning anything.
+
+| Document | Pages | Searchable in | Questions | Time per answer |
+|---|---:|---:|---|---:|
+| IPCC AR6 Synthesis Report, Longer Report (ipcc.ch) | 81, 7 OCR'd (figure pages) | 78 s | **4 / 6**, plus a correct refusal of an off-topic question | 2.0-7.7 s |
+| "Attention Is All You Need" (arXiv 1706.03762) | 15 | about 1 min | **4 / 4** | 2.7-11.1 s |
+| A file that is not a PDF, and a truncated PDF | n/a | skipped with a message | n/a | |
+
+The two IPCC misses: the 2030 emissions cut was answered with "more than 50 %" (the report says 43 %, page 58,
+which was not read), and the sea-level rise since 1901 was assembled from the wrong period's figures (the answer
+is on page 12, not read). The first was nevertheless marked ✓ (score 0.20, just over the threshold): a verifier
+false positive.
+
+**What the test found and fixed** (all in the code now, each with a regression test):
+
+| Found | Effect | Fix |
+|---|---|---|
+| The model cited `p5` instead of `attention:p5` for a document whose name reads as a word | every claim dropped: empty answers | a bare page maps to the one page read with that number |
+| The per-document cap of 4 hits applied to a one-document set | 4 pages read instead of 8 | the cap scales with the number of documents |
+| Background summary verification took the GPU | the question's verifier fell to the CPU; answers cut at the deadline | background verification always on the CPU |
+| A 32k model context on a 6 GB GPU | no room for the verifier: every answer verified on the CPU (9 s) | 16k context on 6-8 GB cards (8k per slot) |
+| Changing the default `slots` from 4 to 2 | reading list silently cut from 8 pages to 6 | direct reading no longer depends on slots |
+| Dense table pages over 8k tokens (found by the FinanceBench run) | 3 of 150 questions got no answer | over-long prompts drop their lowest-ranked pages and retry |
+| One transient GPU shortage | the verifier stayed on the CPU for the whole session | it tries the GPU again every minute |
+| Asking a workspace with no index | "No such file or directory" | says how to add documents |
+
+## 5. Time
 
 | Step | Measured |
 |---|---|
-| Answer, FinanceBench (p50 / p95) | 7.4 s / 10.6 s on a free 6 GB GPU (50-question sample); 12.1 s / 20.0 s in the 150-question run with the GPU partly taken (see ²) |
-| Search, ledger and page reads per question | about 60 ms |
-| Reading pages: digital (text layer) | 1,518 pages of the unseen set in under a minute |
-| Reading pages: scanned (Docling OCR on CPU, 4 workers) | about 14 pages a minute: the 298-page 1958 RBI scan in 22 min |
-| Search index (BGE-M3 on CPU while the LLM holds the GPU) | about 1.3 pages a second: 1,816 pages in 23 min |
-| **Unseen set, PDFs to first question** | **45 min** for 1,816 pages (336 scanned); about 13 min for 1,000 digital pages |
-| Narrative facts (background, LLM) | about 16 pages a minute with 2 workers (overnight), 8 with 1 (app in use) |
-| Summary of a set (background) | about a minute per document |
+| Answer (FinanceBench, v10) | p50 8.9 s, p95 20.0 s |
+| Answer (internet PDFs, free GPU) | 2-11 s |
+| Ledger, search and page reads per question | about 60 ms |
+| Reading digital pages | thousands a minute (1,518 pages in under a minute) |
+| Reading scanned pages (Docling OCR on CPU, 4 workers) | about 14 a minute |
+| Search index (BGE-M3 on CPU while the LLM holds the GPU) | about 1.3 pages a second |
+| PDFs to first question | 78 s for 81 pages; 45 min for 1,816 pages with 336 scanned |
+| Narrative facts (background) | about 8 pages a minute on one slot while the app is in use |
+| Summary (background) | about a minute per document |
 
 ## Reproduce
 
 ```bash
-demo/fetch_corpus.sh && target/release/veritas add data/corpus --workspace data   # reads, indexes, builds the ledger
+demo/fetch_corpus.sh && target/release/veritas add data/corpus --workspace data
 target/release/veritas serve &
 uv run python -m demo.eval --out data/eval/run.jsonl
+uv run python -m demo.eval --rejudge --out data/eval/run.jsonl      # re-grade stored answers after a grader change
 
 scripts/get-sample.sh && target/release/veritas add data/testset/india-finance --workspace data/workspaces/india-finance
 uv run python -m demo.check demo/india-finance.tsv --workspace data/workspaces/india-finance

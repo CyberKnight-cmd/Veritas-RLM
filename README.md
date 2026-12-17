@@ -1,143 +1,259 @@
+<div align="center">
+
 # Veritas
 
-**Ask a 1,000-page document set anything. Get an answer in seconds, every claim cited to its page and checked against it. On a laptop, offline.**
+### Ask a thousand pages anything. Get the answer in seconds, every claim cited to its page and checked against it.
 
-Annual reports, budgets, regulatory filings, archives of scanned reports: the documents that matter come in sets of thousands of pages. Chatbots cannot read them whole, and "chat with your PDF" tools quietly read only the few chunks a search returns, then make up the rest. Veritas reads every page once, keeps every figure it finds in a ledger with the exact quote and page, and answers from that, inside a deadline you set, with every claim checked against its source.
+**Ledger-first question answering over large document sets · offline on a 6 GB laptop · digital and scanned PDFs · a hard deadline**
 
-Built for **PS3: Summarize huge document sets without losing details** (page citations, contradiction flags, a visible time limit).
+[Demo](#demo) · [Results](#results) · [Method](#method) · [Quick start](#quick-start) · [Reproduce](#reproducing-the-results) · [Docs](docs/README.md)
+
+</div>
+
+> **Abstract.** Retrieval-augmented generation answers questions over large document sets by retrieving a few
+> chunks at question time, so any fact the retriever misses is lost, and the answer's citations are not checked.
+> Veritas inverts this: when documents are added, every page is read once into a **fact ledger** of figures,
+> periods, conditions and exceptions, each with a verbatim quote and its page. A question starts from the ledger
+> rows it names, re-reads the best pages under fixed `doc:page` handles, writes atomic claims whose arithmetic is
+> computed by the program rather than the model, and has every claim checked against its cited pages by an
+> independent verifier, all under a hard deadline. On **FinanceBench** (150 questions over 84 SEC filings,
+> 12,013 pages), with the same 4B model on the same laptop, Veritas answers **66 / 150** against **48 / 150**
+> for a standard RAG pipeline, and **28 / 50** against **12 / 50** on questions that need statement figures
+> and arithmetic. It reaches the page holding the answer for **113** questions against 71. It also answers
+> 11 / 14 hand-checked questions on an unseen 1,816-page set, a third of it 1950s photocopies, and 8 / 10 on PDFs
+> taken from the internet with nothing tuned.
+
+---
+
+## The problem
+
+The documents that decide things come in thousands of pages: annual reports, national budgets, regulatory
+filings, contracts, decades of scanned archives. People need answers from all of it, quickly, and need to trust
+them. The tools on offer are not built for that:
+
+| Approach | What goes wrong at 1,000+ pages |
+|---|---|
+| **"Chat with your PDF" (RAG)** | Reads only the few chunks a search returns. When search misses the page, the answer is wrong or invented, and just as confident. On FinanceBench, GPT-4-Turbo with a shared vector store answered **19 %** correctly ([Islam et al., 2023](https://arxiv.org/abs/2311.11944)). |
+| **Long-context models** | A thousand pages is about a million tokens: one document at a time, at a cost per question nobody pays for routine work, and never on a laptop. Long-context accuracy also falls as evidence spreads across documents ([Loong](https://arxiv.org/abs/2406.17419)). |
+| **Both** | Citations are decoration: a page number next to a sentence says nothing about whether the page supports it. Arithmetic is done by the model, and wrong. Scanned pages are often invisible. No answer time is guaranteed. |
+
+## Demo
 
 ```
- ◆ VERITAS   1 Ask  2 Summary  3 Ledger  4 Conflicts  5 Library  6 Eval           109,855 facts · ⚠ 33 · LLM 39 tok/s
-╭ Ask ─────────────────────────────── ⏱ deadline 20s  +/- ╮╭ Evidence · 3M 2018 10K · p.46 ──────── cite 1/1 · o PDF ╮
-│ › What is the FY2018 capital expenditure amount (in USD ││ year-on-year increases in income tax payments.        ║ │
-╰─────────────────────────────────────────────────────────╯│ Additional factors that decreased operating cash flows║ │
-╭ Run ────────────────────────────────────────────────────╮│ were                                                  ║ │
-│ 8.9s / 20.0s ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ││   27 increases in inventory and accounts receivable.  ║ │
-│ ✓ complete in 8.9s  ■ ledger 287ms ■ read 2ms ■■■■■■■■  ││ The combination of accounts receivable, inventories   ║ │
-╰─────────────────────────────────────────────────────────╯│ and accounts payable increased working capital by     ║ │
-╭ Answer ───────────────────────────────── ✓ 1/1 verified ╮│   28 $406 million in 2018, compared to the working    ║ │
-│  Q What is the FY2018 capital expenditure amount (in US ││ capital increases of $608 million in 2017. Additional ║ │
-│ ▌✓ The FY2018 capital expenditure amount for 3M is      ││ discussion on working capital changes is provided     ║ │
-│    1,577 million USD.                                   ││   29 earlier in the “Financial Condition and          ║ │
-│    ↳  3m-2018-10k:p46   support 0.43                    ││ Liquidity” section.                                   ║ │
-│                                                         ││   30 In 2017, cash flows provided by operating        █ │
-│                                                         ││ activities decreased $422 million compared to the same█ │
-│                                                         ││ period last year. Factors that decreased operating    █ │
-│                                                         ││ cash                                                  █ │
-│                                                         ││   31 flows were increases in pension contributions,   █ │
-│                                                         ││ plus year-on-year increases in working capital. In    ║ │
-│                                                         ││ December 2017, 3M contributed $600 million to its U.S.║ │
-│                                                         ││   32 defined benefit pension plan, contributing to a  ║ │
-│                                                         ││ year-on-year increase in pension and postretirement   ║ │
+ ◆ VERITAS   1 Ask  2 Summary  3 Ledger  4 Conflicts  5 Library  6 Eval     81 pages · 156 facts · ⚠ 0 · LLM 49 tok/s
+╭ Ask ─────────────────────────────── ⏱ deadline 20s  +/- ╮╭ Evidence · ipcc syr · p.48 ─────────── cite 1/1 · o PDF ╮
+│ › What is the remaining carbon budget from 2020 for a 5 ││   17 order to limit warming to any given level. {WGI  ║ │
+╰─────────────────────────────────────────────────────────╯│ SPM D.1, WGI SPM D.1.1;                               ║ │
+╭ Run ────────────────────────────────────────────────────╮│   18 SR1.5 SPM C.1.3} (Figure 3.5)                    ║ │
+│ 6.6s / 20.0s ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ ││   19 The best estimates of the remaining carbon budget║ │
+│ ✓ complete in 6.6s  ■ ledger 47ms ■ read 2ms ■■■ write  ││ (RCB) from                                            ║ │
+╰─────────────────────────────────────────────────────────╯│   20 the beginning of 2020 for limiting warming to    █ │
+╭ Answer ───────────────────────────────── ✓ 1/1 verified ╮│ 1.5°C with a 50%                                      █ │
+│  Q What is the remaining carbon budget from 2020 for a  ││   21 likelihood127 is estimated to be 500 GtCO2; for  █ │
+│ ▌✓ The remaining carbon budget from 2020 for a 50%      ││ 2°C (67% likelihood)                                  █ │
+│    chance of limiting warming to 1.5°C is estimated to  ││   22 this is 1150 GtCO2.                              █ │
+│    be 500 GtCO2.                                        ││   23 128 Remaining carbon budgets have been quantified║ │
+│    ↳  ipcc-syr:p48   support 0.97                       ││   24 based on the assessed value of TCRE and its      ║ │
 ╰─────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────────╯
  NORMAL   j/k claim  h/l citation  o open PDF  ⏎ new question  +/- deadline  ? help  q quit
 ```
 
-<sub>The real app, captured from a terminal: a FinanceBench question over 12,013 pages, answered in 8.9 s; the cited page is open on the right.</sub>
+<sub>Captured from the real app: the IPCC AR6 Synthesis Report, downloaded from ipcc.ch and added with one command (searchable in 78 s, 7 of its pages OCR'd). The answer took 6.6 s, its claim was verified at 0.97, and the cited page is open with the supporting lines.</sub>
 
-## What it does
+**What you can do in it:** ask with a live countdown and watch claims stream in and turn ✓; read the whole set's
+**summary**, each point checked against its pages; search the **ledger** of every extracted fact; see every **contradiction**
+between documents side by side; drag more PDFs into the **library**. Two commands from a fresh clone:
 
-- **Answers with proof.** Ask in plain language. Claims stream in under a hard deadline (20 s by default, shown as a countdown); each cites the pages it came from and turns ✓ once a verifier model has checked it against those pages. Select one and the page opens beside it with the supporting lines lit.
-- **Reads everything, not the top 5 chunks.** Every page goes into a **fact ledger**: each figure, date and exception, with its quote and page. Questions start from the ledger, then read the most relevant passage of each of the best pages.
-- **Summarises the whole set.** A summary per document and across all of them, built from the ledger, every point checked against its page.
-- **Flags contradictions.** When two documents report different values for the same figure, both pages are shown side by side.
-- **Takes any PDF.** Drag a file or folder onto the window. Digital and scanned pages are both handled (each page is checked for a text layer; scans go through OCR), and you can ask questions as soon as the pages are indexed while the ledger and summary fill in behind.
-- **Runs on a laptop.** A 4B-parameter model on a 6 GB GPU, no API key, no network after setup. Every model is a config line ([docs/MODELS.md](docs/MODELS.md)).
+```bash
+scripts/setup.sh                                    # installs everything, builds, fetches the models
+target/release/veritas open ~/Downloads/report.pdf  # any PDF or folder, digital or scanned
+```
+
+## Contributions
+
+1. **Ledger-first answering.** Documents are read once, ahead of time, into typed rows (entity, metric, period,
+   value, verbatim quote, page): statement tables by rule over every page in seconds, prose by an LLM whose every
+   fact must quote its page verbatim. Questions start from the rows, so finding a fact no longer depends on one
+   search being lucky, and contradictions across documents are a group-by.
+2. **Verified, computed claims.** Answers are atomic claims citing fixed page handles. Arithmetic is emitted as
+   expressions and computed exactly. Each claim is scored against its pages by an independent NLI verifier
+   (MiniCheck), backed by a figure check that requires each number to sit on the cited page in the claimed
+   year's column.
+3. **A hard deadline.** The runtime sizes its work to the time left and the model's measured speed, streams
+   claims as they are written, verifies them concurrently, and returns by the deadline (slowest of 150: 20.03 s, measured at the client).
+4. **Laptop-scale and open.** One 4B model on a 6 GB GPU, fully offline, scanned PDFs included, with automatic
+   fallbacks (GPU→CPU, prompt trimming, unreadable files skipped) and an evaluation harness that compares against
+   a same-model RAG baseline under a strict grader.
 
 ## Results
 
-On **FinanceBench** (150 questions over 84 SEC filings, 12,013 pages, about 10 million tokens), same 4B model, same pages, automatic grading against the gold answers. On questions that need figures from the statements and some arithmetic, Veritas gets 29 of 50 to RAG's 12.
+![FinanceBench results](docs/assets/results.svg)
 
-| System | Correct | Notes |
-|---|---|---|
-| **Veritas** | **80 / 150 (53%)** | cites the gold page in 72; every answer inside its 20 s deadline |
-| RAG baseline (dense top-5, same model) | 64 / 150 (43%) | the same with whole pages: 64 / 150 |
-| GPT-4-Turbo + shared vector store (FinanceBench paper) | 19% | the published RAG setup, a far larger model |
-| GPT-4-Turbo, whole filing in context (FinanceBench paper) | 79% | needs the right filing chosen for it |
+### FinanceBench (150 questions, 84 filings, 12,013 pages)
 
-On a **fresh 1,816-page set** it had never seen (Union Budget 2026-27 documents, Economic Survey 2025-26, and 1950s RBI and parliamentary reports, 336 pages of them scanned), the same build answered 11 of 14 hand-checked questions correctly in a median 7.4 s (4 of the 5 asked of 1958 photocopies), and summarised all 10 documents with 61 of 68 points verified. Full numbers, method and failure analysis: [docs/EVAL.md](docs/EVAL.md).
+Every system uses the same model (Qwen3.5-4B, 4-bit) on the same laptop (RTX 4050, 6 GB). Answers are graded
+against FinanceBench's gold answers: a numeric shortcut that accepts only when the answer's figures and the
+gold's are the same set, otherwise an LLM judge with a strict rubric.
 
-## Quick start
+| | **Veritas** | RAG baseline |
+|---|---:|---:|
+| **Correct, all 150** | **66 (44%)** | 48 (32%) |
+| Statement figures and arithmetic (50) | **28** | 12 |
+| Open-ended (50) | **21** | 16 |
+| Analyst judgement (50) | 17 | 20 |
+| Read the page holding the answer | **113** | 71 |
+| Cited the page holding the answer | **69** | 62 |
+| Median / 95th-percentile answer time | 8.9 s / 20.0 s | 3.8 s / 7.8 s |
+| Slowest answer (20 s deadline) | **20.03 s** (deadline + HTTP) | 11.9 s, no deadline |
 
-```bash
-git clone https://github.com/CyberKnight-cmd/Veritas-RLM.git && cd Veritas-RLM
-scripts/setup.sh                                          # installs what is missing, builds, fetches the models
-scripts/get-sample.sh                                     # optional: the 1,816-page test set above
-target/release/veritas open data/testset/india-finance    # or any PDF / folder of your own
-```
+The baseline is the usual "chat with your documents" design on the same model and embeddings: dense top-5 pages
+(BGE-M3), one call that answers from them with citations. Reference points from the FinanceBench paper,
+GPT-4-Turbo: shared vector store 19 %, whole filing in context 79 % (a far larger model, told which filing).
 
-Tested on Linux x86_64 with an NVIDIA GPU (a fresh clone through `setup.sh` to a working install); the script also handles Linux arm64, macOS on Apple silicon, AMD/Intel GPUs (Vulkan) and CPU-only machines, which are not yet tested. On Windows, use WSL2. Plan for about 25 GB of disk (models, Python packages, build) and 16 GB of RAM. An NVIDIA GPU with 6 GB or more makes answers fast (about 7 s); without one everything still works, slower. `setup.sh` picks the llama.cpp build for your machine and writes `veritas.toml`; veritas starts the model server itself.
+### Unseen documents, nothing tuned
 
-## The app
+| Set | Pages | Result |
+|---|---:|---|
+| Indian Union Budget 2026-27, Economic Survey 2025-26, RBI and parliamentary reports 1958-1987 | 1,816 (336 scanned) | **11 / 14** hand-checked questions, 4 / 5 on 1958 photocopies; median 7.4 s; summary of 10 documents, 61 / 68 points verified |
+| IPCC AR6 Synthesis Report (from ipcc.ch) | 81 (7 OCR'd) | **4 / 6**, plus a correct refusal for an off-topic question; 2-8 s each |
+| "Attention Is All You Need" (from arXiv) | 15 | **4 / 4**; 3-11 s each |
 
-`veritas open <PDFs or folders>` makes a workspace, processes the files and opens the terminal app on it; `veritas tui --workspace <dir>` reopens one.
+### Ablations: what each design choice bought
 
-| Screen | |
-|---|---|
-| **1 Ask** | Type a question (↑ cycles example questions). The bar counts down to the deadline while claims stream in and turn ✓. `j`/`k` picks a claim, `h`/`l` steps through its citations, `o` opens the real PDF at that page. |
-| **2 Summary** | The overview across documents, then each document; every point ✓/?, contradictions ⚠; each opens its page. |
-| **3 Ledger** | Search every extracted fact by any words ("fiscal deficit", "foodgrains"); each row opens its quote on the page. |
-| **4 Conflicts** | Every cross-document contradiction, both pages side by side. |
-| **5 Library** | Every document and page, scans marked OCR. `a` adds PDFs: drag them in, paste or type a path (Tab completes). |
-| **6 Eval** | The benchmark passes and where the misses are. |
+Each change was judged on FinanceBench's fixed 50-question sample (every third question) when it was made;
+the numbers below are all re-graded with the strict grader. Run-to-run noise is about ±2, so only v5 stands
+clearly apart; the later passes are kept for what they fix on other documents, not for this sample.
 
-`?` lists every key. Adding documents is automatic from start to finish: copy, read (OCR for scans, spread over all cores), table facts, contradictions, search index, then, in the background on one model slot so your questions keep the other, narrative facts and a verified summary. All of it runs at low CPU priority, so the app stays responsive.
+| Pass | Change | Veritas | RAG |
+|---|---|---:|---:|
+| v1 | table ledger + tool-calling planner (2 turns) + 8 pages | 16 | 16 |
+| v2 | planner off; 12 pages through 4 parallel extraction calls | 14 | 16 |
+| v3 | the model reads 8 page windows directly, no extraction calls | 15 | 16 |
+| v4 | up to 3 ledger pages interleaved with search hits | 13 | 16 |
+| **v5** | **arithmetic written as `{= expr}` and computed by the program** | **19** | 16 |
+| v6 | answer first, at most 3 claims (reverted) | 15 | 16 |
+| v7 | narrative facts from prose (LLM over every page) | 16 | 16 |
+| v9 | v5 + column-aware figure check, verifier fallbacks, citation repair | 17 | 16 |
+| **v10** | **v9 + prompt trimming, GPU recovery** (all 150: 66 vs 48) | **17** | 16 |
 
-## How it works
+Two findings: **finding is mostly solved, reading is the ceiling** (most misses read the right page and
+misread it: a bigger model, not a better retriever, closes the gap), and **computed arithmetic is the single
+largest gain**. Full method, failure analysis and every run: [docs/EVAL.md](docs/EVAL.md).
+
+## Method
 
 ```mermaid
 flowchart LR
-    subgraph ADD["Adding documents (once per set)"]
-        PDF[PDFs, digital or scanned] --> R[read each page<br/>OCR where there is no text]
-        R --> L[(fact ledger<br/>figure · quote · page)]
-        R --> I[(index: BM25 + vectors)]
+    subgraph ADD["Once per document set"]
+        PDF[PDFs, digital or scanned] --> R[read every page<br/>text layer, or OCR]
+        R --> L[(fact ledger<br/>entity · metric · period · value · quote · page)]
+        R --> I[(index<br/>BM25 + BGE-M3 vectors)]
         L --> C[contradictions] & S[verified summary]
     end
     subgraph ASK["Each question, under a deadline"]
-        Q[question] --> LR[ledger rows for it] & H[hybrid search]
-        LR & H --> P[read the best 8 pages]
-        P --> W[write claims, arithmetic<br/>computed, not guessed]
-        W --> V[check each claim<br/>against its pages]
-        V --> A[cited answer ✓/?]
+        Q[question] --> LR[ledger rows] & H[hybrid search]
+        LR & H --> P[8 page windows<br/>under doc:page handles]
+        P --> W[atomic claims<br/>arithmetic computed]
+        W --> V[MiniCheck + figure check<br/>per claim, concurrently]
+        V --> A[cited answer ✓ / ?]
     end
     L --> LR
     I --> H
 ```
 
-The difference from RAG is where completeness comes from. RAG decides at question time which few chunks exist; Veritas reads every page once, ahead of time, into rows that can be searched, counted and compared, so a figure on page 873 is as reachable as one on page 3, and two documents disagreeing is a lookup, not luck. Search is hybrid (BM25 for exact figures and names, dense vectors for paraphrase), the model only ever sees page passages under fixed `doc:page` handles so citations are exact, and a separate verifier (MiniCheck), plus a check that every figure appears on the cited page, decides ✓ or ?, not the model that wrote the claim. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+**Adding documents** ([details](docs/PIPELINE.md)). Each page is routed by its text layer: digital pages are
+used as is, scans go through Docling OCR in parallel chunks. A rule-based pass turns every statement table into
+rows (one per row and year column, with scale and sign). The set is then searchable; in the background the LLM
+reads every remaining page for narrative facts (figures, dates, obligations, exceptions), dropping any whose
+quote is not on the page, and a per-document and cross-document summary is written from the ledger and verified
+claim by claim.
 
-## Command line
+**Answering** ([details](docs/QUERY.md)). The deadline is split into checkpoints first. Ledger rows matching the
+question's entities, metric words and years go into the prompt as exact lines; their pages join the top hits of
+BM25 + dense search fused by weighted reciprocal rank. The model reads a 2,000-character window of each of 8
+pages and writes one claim per line, citing only handles it was given. The program computes `{= …}`
+expressions, repairs or drops bad citations, and streams each claim to the verifier while the model writes.
+At the deadline, whatever is written is returned.
 
-| Command | |
+**Why it beats RAG on the same model.** RAG's accuracy is capped by retrieval; Veritas reached the page with the
+answer for 113 of 150 questions against 71, because ledger rows point at pages that search would not rank.
+And it removes the small model's weakest skill, arithmetic, from its job.
+
+## Related work
+
+| Work | Relation |
 |---|---|
-| `veritas open <paths…> [--name N]` | New workspace from PDFs/folders, process, open the app |
-| `veritas add <paths…> --workspace DIR` | Add to a workspace without the app (prints progress) |
-| `veritas tui [--workspace DIR]` | The app on an existing workspace (default `data/`, FinanceBench) |
-| `veritas ask "question" [--json] [--deadline 20s]` | One answer, as text or the full JSON contract |
-| `veritas serve [--port 7070]` | HTTP API: `POST /ask` (server-sent events), `/search`, `/page/{id}`, `/pdf/{doc}`, `/summary`, `/contradictions`, `/stats` |
-| `veritas index`, `veritas verify` | Lower-level steps the pipeline uses |
+| [RLM](https://arxiv.org/abs/2512.24601) (recursive language models) | The model works on handles to a corpus it never holds whole. Veritas keeps the idea and removes its weakness, latency from sequential calls, by doing the reading once, offline |
+| [GraphRAG](https://arxiv.org/abs/2404.16130), [Chain-of-Agents](https://arxiv.org/abs/2406.02818) | Read everything to answer global questions, at high indexing or per-question cost. Veritas reads once into a flat, quotable ledger and answers within seconds |
+| [MiniCheck](https://arxiv.org/abs/2404.10774) | The claim verifier: GPT-4-level fact-checking at 1/400 of the cost, used here per claim, on the GPU, within the deadline |
+| [FinanceBench](https://arxiv.org/abs/2311.11944), [Loong](https://arxiv.org/abs/2406.17419), [SummHay](https://arxiv.org/abs/2407.01370) | Show that retrieval misses are the main failure at this scale and that citation quality needs its own check |
 
-Settings live in `veritas.toml` (written by setup; every key has a default): deadline, model paths and flags, slots, verifier threshold. See [docs/MODELS.md](docs/MODELS.md).
+More in [docs/RESEARCH.md](docs/RESEARCH.md).
 
-## Repository
+## Quick start
 
-| Path | |
-|---|---|
-| `crates/engine` | Rust: page store, BM25 (Tantivy), vectors (USearch + fastembed), hybrid ranking, ledger index |
-| `crates/runtime` | Rust: the question pipeline, deadline guard, llama-server client, verifier (ONNX Runtime) |
-| `crates/cli` | Rust: the `veritas` binary, terminal app, add pipeline |
-| `ingest/` | Python: PDF → pages (per-page routing, Docling OCR in parallel chunks) |
-| `ledger/` | Python: table facts, narrative facts, contradictions, summaries |
-| `contracts/` | JSON schemas between the two halves + fixture corpus |
-| `demo/` | Benchmark corpus, evaluation against the RAG baseline, question sets |
-| `scripts/` | `setup.sh`, `get-sample.sh` |
-| `docs/` | [Architecture](docs/ARCHITECTURE.md) · [Models & hardware](docs/MODELS.md) · [Evaluation](docs/EVAL.md) · [Requirements](docs/SRS.md) · [Research](docs/RESEARCH.md) |
+```bash
+git clone https://github.com/CyberKnight-cmd/Veritas-RLM.git && cd Veritas-RLM
+scripts/setup.sh                                    # installs what is missing, builds, fetches the models (~25 GB)
+target/release/veritas open ~/Downloads/report.pdf  # or a folder; digital or scanned
+scripts/get-sample.sh && target/release/veritas open data/testset/india-finance   # the 1,816-page set
+```
 
-## Limits, honestly
+`setup.sh` is idempotent and picks the right llama.cpp build (CUDA, Vulkan, Metal or CPU) and settings for the
+machine. Tested from a fresh clone on Linux with an NVIDIA GPU; macOS, AMD/Intel GPUs and CPU-only are handled
+but untested; Windows through WSL2. 16 GB RAM; a 6 GB NVIDIA GPU gives answers in seconds, a CPU in tens of
+seconds. Everything after setup is offline. [User guide](docs/USER-GUIDE.md) ·
+[troubleshooting](docs/TROUBLESHOOTING.md) · [HTTP API](docs/API.md).
 
-- The 4B model is the ceiling: most wrong answers come from misreading a dense table or doing the wrong arithmetic on the right page, not from missing the page. A bigger model is one config line away and needs a bigger GPU.
-- The table pass was built on US financial statements; on other layouts (bilingual Indian budget tables, for example) its fact labels are rough, though answers are still read from the page.
-- A new set takes time before its first question: about 13 minutes per 1,000 digital pages (the embedder runs on the CPU while the model holds the GPU) plus about 14 scanned pages a minute for OCR; 1,816 pages with 336 scans took 45 minutes. The ledger and summary then fill in over the next hours, in the background. On a CPU-only machine answers take tens of seconds.
-- ✓ means a verifier model, or the figure check, found the claim on its pages; it is evidence, not proof. The verifier is strict, so some correct claims stay `?`, and a ✓ can occasionally be wrong (a figure that sits on the right row for the wrong reason).
+## Reproducing the results
 
-Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Models: Qwen3.5-4B (Apache-2.0), MiniCheck-DeBERTa-v3-Large (MIT), BGE-M3 (MIT).
+```bash
+demo/fetch_corpus.sh                                         # FinanceBench: 84 filings, 12,013 pages
+target/release/veritas add data/corpus --workspace data      # ledger and index (hours, unattended)
+target/release/veritas serve &
+uv run python -m demo.eval --out data/eval/mine.jsonl        # 150 questions, Veritas and the baseline, ~70 min
+uv run python -m demo.chart data/eval/mine.jsonl             # the chart above
+
+scripts/get-sample.sh && target/release/veritas add data/testset/india-finance --workspace data/workspaces/india-finance
+uv run python -m demo.check demo/india-finance.tsv --workspace data/workspaces/india-finance
+```
+
+Every answer, citation and timing of the published runs is kept in `data/eval/` by these scripts.
+
+## Limitations and threats to validity
+
+- **The 4B model is the ceiling.** Most misses read the right page and misread a dense table or reason wrongly.
+  Judgement questions over a whole filing are a draw with RAG.
+- **Grading uses a 4B judge.** The numeric shortcut is strict (an earlier, looser version over-counted both
+  systems; every number here is re-graded), but the judge occasionally rejects a correct answer or accepts a
+  near miss: a few questions either way.
+- **Design choices were made on FinanceBench.** The unseen sets guard against overfitting, but they are small
+  (14 + 10 questions, graded by hand).
+- **One run per configuration** on one laptop; timings vary with what else holds the GPU.
+- **`✓` is evidence, not proof.** The verifier is strict, so some correct claims stay `?`, and it has passed wrong
+  ones (one of the IPCC misses was marked ✓).
+- **The table pass was built on financial statements**; other layouts get fewer table rows and rely on the
+  narrative pass and page search.
+- **A new set takes time before its first question**: about 13 minutes per 1,000 digital pages for embedding on
+  the CPU, plus about 14 scanned pages a minute for OCR.
+
+## Documentation
+
+[User guide](docs/USER-GUIDE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Configuration](docs/CONFIG.md) ·
+[Models and hardware](docs/MODELS.md) · [HTTP API](docs/API.md) · [Architecture](docs/ARCHITECTURE.md) ·
+[Pipeline](docs/PIPELINE.md) · [Query runtime](docs/QUERY.md) · [Evaluation](docs/EVAL.md) ·
+[Development](docs/DEVELOPMENT.md) · [Requirements](docs/SRS.md) · [Prior work](docs/RESEARCH.md) ·
+[Contributing](CONTRIBUTING.md)
+
+## Citation
+
+```bibtex
+@software{veritas2026,
+  title  = {Veritas: Ledger-First Question Answering over Large Document Sets under a Deadline},
+  author = {{Veritas-RLM contributors}},
+  year   = {2026},
+  url    = {https://github.com/CyberKnight-cmd/Veritas-RLM}
+}
+```
+
+<sub>Built for PS3, *Summarize huge document sets without losing details*. Models: Qwen3.5-4B (Apache-2.0), MiniCheck-DeBERTa-v3-Large (MIT), BGE-M3 (MIT), downloaded by setup.sh. Built on llama.cpp, Tantivy, USearch, fastembed, ONNX Runtime, Docling and ratatui.</sub>

@@ -78,7 +78,7 @@ OpenAI-compatible API, the verifier via ONNX Runtime, the embedder via fastembed
 | D1 | Fact ledger built when documents are added; summaries built from it | Completeness does not depend on retrieval; contradictions become a group-by; summaries start from every document's rows, not retrieved chunks | — |
 | D2 | A fixed question plan in Rust (ledger rows, hybrid search, 8 page windows, one streamed synthesis), with the tool-calling planner available but off | On FinanceBench the planner's turns cost more time than they bought with a 4B model (pass v1 → v3) | A larger model: `planner_turns = 1-2` |
 | D3 | The model sees pages only under `doc:page` handles and may cite only pages it was given | Citations are exact by construction; fixed page text gives llama-server prompt-cache hits | — |
-| D4 | Arithmetic written as `{= expr}` and computed by the runtime | Small models get arithmetic wrong; this alone took the sample from 20 to 27 of 50 (pass v5) | — |
+| D4 | Arithmetic written as `{= expr}` and computed by the runtime | Small models get arithmetic wrong; the largest single gain on the sample, 13 to 19 of 50 (pass v4 to v5) | — |
 | D5 | A separate verifier (MiniCheck) plus a figure-in-the-right-column check decides ✓, not the model that wrote the claim | A model grading itself is not evidence; MiniCheck is close to GPT-4 at this task at 1/400 the cost | — |
 | D6 | One LLM (Qwen3.5-4B Q4_K_M) for every role, on a 6 GB GPU | Swapping models costs more than it saves; it fits beside the verifier with a 16k context | More VRAM: any GGUF is a config line |
 | D7 | Adding documents in two halves: searchable first, ledger and summary in the background | Nobody should wait an hour of LLM extraction to ask the first question | — |

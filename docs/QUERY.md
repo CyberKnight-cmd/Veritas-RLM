@@ -42,7 +42,7 @@ Before anything runs, the deadline is split into checkpoints (`deadline.rs`):
 The model's output budget is sized from the time left and its decode speed, measured once at start-up
 (`max_tokens = seconds to t_cut × tokens per second`, at most 400). A slower or faster machine changes how much
 the model writes, never whether the answer arrives on time. Each stage runs under `tokio::time::timeout_at`, so a
-stuck call is dropped rather than waited for. On FinanceBench's 150 questions, the slowest answer took 20.005 s.
+stuck call is dropped rather than waited for. On FinanceBench's 150 questions, the slowest answer took 20.03 s, measured at the client.
 
 ## 1. Ledger rows
 
@@ -92,7 +92,7 @@ The synthesis prompt asks for one JSON object per line, one atomic claim each, c
 ```
 
 - **Arithmetic is not the model's job.** Every calculation is written as `{= expression}` and evaluated by the
-  runtime (`evalexpr`) before the claim is shown. This one change took FinanceBench's sample from 20 to 27 of 50.
+  runtime (`evalexpr`) before the claim is shown. This one change was the largest single gain on FinanceBench's sample (13 to 19 of 50).
 - **Citations are checked on arrival.** A claim citing a page the model was not given is dropped. A bare page
   ("p5") is mapped to the one page read with that number; if two documents have a p5, the claim is dropped.
 - **Repeats are dropped.** Small models sometimes loop; a repeated claim is ignored, and two repeats in a row end
@@ -133,4 +133,4 @@ lookup. Status is `complete`, or `deadline_cut` if writing or verification was c
 | Ledger + search + reading pages | 50-120 ms |
 | Writing (first claim after ~1 s, streamed) | 5-7 s |
 | Verification (overlaps writing) | 0.5-1 s after the last claim |
-| **Answer** | **about 7 s median** |
+| **Answer** | **2-11 s; 8.9 s median on FinanceBench** |
