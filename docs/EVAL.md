@@ -84,9 +84,35 @@ documents and the Economic Survey 2025-26 (digital, bilingual), plus RBI and par
 1958-1987 (336 pages with no text layer, read by OCR). Added with one command, nothing tuned for it.
 Questions with answers checked by hand against the pages: `demo/india-finance.tsv`, run by `demo/check.py`.
 
-⟨IF_TABLE⟩
+Final run: the full ledger and summary in place, 20 s deadline, nothing else on the model.
 
-⟨IF_NOTES⟩
+| # | Question | Source | Correct | Time |
+|---|---|---|:-:|---:|
+| 1 | Fiscal deficit 2026-27 (BE) and its share of GDP | Budget at a Glance | ½ (4.3% right, ₹ amount missing) | 4.9 s |
+| 2 | Fall in agricultural production, 1957-58 | **1958 scan** | ✅ 8.4% | 9.5 s |
+| 3 | Defence allocation 2026-27 | Budget | ✅ ₹5,94,585 cr | 9.1 s |
+| 4 | Fiscal deficit / GDP, 2024-25 to 2026-27 | Budget at a Glance | ✅ 4.8% → 4.3% | 5.7 s |
+| 5 | Total expenditure 2026-27 | Budget | ✅ ₹53,47,315 cr | 4.4 s |
+| 6 | Effective capital expenditure 2026-27 | Budget | ✅ ₹17,14,523 cr | 4.1 s |
+| 7 | Interest payments 2026-27 | Budget | ❌ summed a sub-table | 20.0 s |
+| 8 | Revenue and effective revenue deficit / GDP | Budget at a Glance | ✅ 1.5%, 0.3% | 11.7 s |
+| 9 | Expected foodgrain output 1958-59 | **1958 scan** | ✅ 73 million tons | 5.6 s |
+| 10 | Rice output 1958-59 | **1958 scan** | ✅ 29.7 million tons | 17.4 s |
+| 11 | Fall in US industrial output, 1958 | **1958 scan** | ❌ quoted another figure (11.0%) | 5.4 s |
+| 12 | Brazil's discount rate change | **1958 scan** | ✅ 6% → 8% | 9.0 s |
+| 13 | Real GDP growth nowcast, Q3 FY26 | Economic Survey | ✅ 7% | 5.4 s |
+| 14 | Corporation tax 2026-27 (BE) | Receipt Budget | ✅ ₹12,31,000 cr | 18.0 s |
+
+**11 of 14 correct** (plus one half right), 4 of 5 on the 1958 photocopies; 13 of 14 cite the right
+document; 23 of 28 claims verified ✓; median 7.4 s, slowest 20.0 s (the deadline).
+
+- **Nothing was tuned for this set**: one command added it, and the questions were written from the pages
+  afterwards. The same three questions missed before and after the background ledger pass (11/14 both
+  times, the first at a 60 s deadline while that pass was running), so all three misses are reading errors on
+  the right document, not missing information.
+- **The whole set, unattended**: 45 minutes to searchable (22 of them OCR of the 298-page 1958 scan),
+  then 2 h 11 min of background ledger work (3,260 narrative facts from prose and scans, 15,296 facts in all)
+  ending in a summary of 68 points over 10 documents, **61 of them verified (90%)**.
 
 ## 3. Time
 

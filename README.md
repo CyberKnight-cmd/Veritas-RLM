@@ -55,7 +55,7 @@ On **FinanceBench** (150 questions over 84 SEC filings, 12,013 pages, about 10 m
 | GPT-4-Turbo + shared vector store (FinanceBench paper) | 19% | the published RAG setup, a far larger model |
 | GPT-4-Turbo, whole filing in context (FinanceBench paper) | 79% | needs the right filing chosen for it |
 
-On a **fresh 1,816-page set** it had never seen (Union Budget 2026-27 documents, Economic Survey 2025-26, and 1950s RBI and parliamentary reports, 336 pages of them scanned), the same build answered ⟨IF_SCORE⟩ hand-checked questions correctly, including figures read off 1958 photocopies. Full numbers, method and failure analysis: [docs/EVAL.md](docs/EVAL.md).
+On a **fresh 1,816-page set** it had never seen (Union Budget 2026-27 documents, Economic Survey 2025-26, and 1950s RBI and parliamentary reports, 336 pages of them scanned), the same build answered 11 of 14 hand-checked questions correctly in a median 7.4 s (4 of the 5 asked of 1958 photocopies), and summarised all 10 documents with 61 of 68 points verified. Full numbers, method and failure analysis: [docs/EVAL.md](docs/EVAL.md).
 
 ## Quick start
 
