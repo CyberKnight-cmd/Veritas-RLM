@@ -2,6 +2,14 @@
 
 Two people, two halves, one contract folder.
 
+## Getting started
+
+```bash
+scripts/setup.sh                                  # toolchains, build, models, veritas.toml
+cargo test --workspace && uv run pytest           # fast suites (no models needed)
+cargo test --workspace -- --ignored               # model-backed suites (BGE-M3, MiniCheck; GPU timing tests)
+```
+
 ## Branches
 
 ```mermaid

@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veritas-RLM</title>
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #14171c; --muted: #5d6673; --line: #e3e6eb;
+  --accent: #2456d6; --accent-soft: #e8eefc; --ok: #1d7a46; --ok-soft: #e4f4ea;
+  --warn: #9a5b00; --warn-soft: #fdf1dc; --bad: #b42318; --bad-soft: #fde7e5;
+  --mark: #ffe58a; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --stage-engine: #8a94a6; --stage-plan: #6c8cff; --stage-sub: #2456d6; --stage-synth: #7c4dff; --stage-verify: #1d7a46;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1216; --panel: #171b21; --ink: #e8ebf0; --muted: #98a2b3; --line: #2a3039;
+    --accent: #7aa2ff; --accent-soft: #1d2a4a; --ok: #5fd08f; --ok-soft: #15301f;
+    --warn: #f3b454; --warn-soft: #3a2a0f; --bad: #ff8a80; --bad-soft: #3d1714; --mark: #6b5a12;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 14px 24px; display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
+header h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
+header h1 span { color: var(--muted); font-weight: 400; }
+.stats { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip { background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.chip b { color: var(--ink); font-variant-numeric: tabular-nums; }
+nav { display: flex; gap: 4px; padding: 0 24px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
+nav button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 14px; font: inherit; color: var(--muted); cursor: pointer; white-space: nowrap; }
+nav button.on { color: var(--ink); border-color: var(--accent); font-weight: 600; }
+main { padding: 20px 24px 60px; max-width: 1400px; margin: 0 auto; }
+section { display: none; } section.on { display: block; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.muted { color: var(--muted); } .small { font-size: 13px; }
+h2 { font-size: 15px; margin: 0 0 10px; }
+/* Ask */
+.askbar { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: stretch; }
+textarea { width: 100%; min-height: 64px; resize: vertical; font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+select, .btn { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 0 12px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; cursor: pointer; padding: 0 18px; }
+.btn.primary:disabled { opacity: .5; cursor: default; }
+.samples { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.samples button { font: inherit; font-size: 13px; border: 1px dashed var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 3px 10px; cursor: pointer; text-align: left; }
+.samples button:hover { color: var(--ink); border-color: var(--accent); }
+.clock { margin: 16px 0; display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center; }
+.clock .big { font: 600 28px/1 var(--mono); font-variant-numeric: tabular-nums; min-width: 7ch; }
+.track { height: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.track > div { height: 100%; width: 0; background: var(--accent); transition: width .1s linear; }
+.track.late > div { background: var(--bad); }
+.status { font-weight: 600; }
+.status.complete { color: var(--ok); } .status.deadline_cut { color: var(--warn); } .status.error { color: var(--bad); }
+.grid { display: grid; grid-template-columns: 320px 1fr; gap: 16px; }
+@media (max-width: 900px) { .grid { grid-template-columns: 1fr; } .askbar { grid-template-columns: 1fr; } .askbar select, .askbar .btn { min-height: 40px; } }
+.trace { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.trace li { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.trace li:last-child { border: 0; }
+.trace .tool { font-family: var(--mono); font-weight: 600; }
+.trace .tool.ledger { color: var(--ok); }
+.trace .args { color: var(--muted); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.claim { padding: 12px 0; border-bottom: 1px solid var(--line); animation: in .25s ease-out; }
+.claim:last-child { border: 0; }
+@keyframes in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.badge { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 6px; padding: 1px 8px; margin-right: 6px; vertical-align: 1px; }
+.badge.verified { background: var(--ok-soft); color: var(--ok); }
+.badge.unverified { background: var(--warn-soft); color: var(--warn); }
+.badge.pending { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
+.cite { font: 12px var(--mono); background: var(--accent-soft); color: var(--accent); border: 0; border-radius: 6px; padding: 2px 7px; margin: 4px 4px 0 0; cursor: pointer; }
+.cite:hover { outline: 1px solid var(--accent); }
+.conflict { background: var(--bad-soft); border-radius: 8px; padding: 10px 12px; margin-top: 10px; font-size: 14px; }
+.conflict b { color: var(--bad); }
+.timebar { display: flex; height: 22px; border-radius: 6px; overflow: hidden; margin: 8px 0 4px; position: relative; background: var(--bg); border: 1px solid var(--line); }
+.timebar div { height: 100%; color: #fff; font-size: 11px; display: flex; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; }
+.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.empty { color: var(--muted); font-size: 14px; padding: 20px 0; text-align: center; }
+/* Tables */
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); font-weight: 600; }
+td.num { font-variant-numeric: tabular-nums; font-family: var(--mono); }
+.tablewrap { overflow-x: auto; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+.card .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+.card .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.card .v small { font-size: 13px; font-weight: 500; color: var(--muted); }
+.vs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; font-size: 13px; }
+.vs .ours { color: var(--accent); } .vs .base { color: var(--muted); }
+.yes { color: var(--ok); font-weight: 700; } .no { color: var(--bad); font-weight: 700; }
+.filter { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+.filter button { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); border-radius: 999px; padding: 3px 12px; cursor: pointer; }
+.filter button.on { color: var(--ink); border-color: var(--accent); }
+details summary { cursor: pointer; }
+/* Page drawer */
+.drawer { position: fixed; inset: 0 0 0 auto; width: min(760px, 100vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -12px 0 40px rgba(0,0,0,.18); transform: translateX(100%); transition: transform .2s ease; display: flex; flex-direction: column; z-index: 10; }
+.drawer.on { transform: none; }
+.drawer header { padding: 12px 16px; gap: 12px; justify-content: space-between; flex-wrap: nowrap; }
+.drawer .body { overflow: auto; padding: 16px; flex: 1; }
+.drawer pre { white-space: pre-wrap; font: 13px/1.55 var(--mono); margin: 0; }
+.drawer iframe { width: 100%; height: 100%; border: 0; min-height: 70vh; }
+mark { background: var(--mark); color: inherit; border-radius: 2px; padding: 0 1px; }
+.x { font: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); cursor: pointer; padding: 2px 10px; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { font: inherit; font-size: 13px; background: none; border: 0; padding: 4px 12px; color: var(--muted); cursor: pointer; }
+.seg button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Veritas-RLM <span>· cited answers over the whole corpus, inside a hard deadline</span></h1>
+  <div class="stats" id="stats"></div>
+</header>
+<nav>
+  <button data-tab="summary">Summary</button>
+  <button data-tab="ask" class="on">Ask</button>
+  <button data-tab="contra">Contradictions</button>
+  <button data-tab="eval">Ours vs chunk-and-summarise</button>
+  <button data-tab="how">How it works</button>
+</nav>
+<main>
+  <section id="summary">
+    <div class="panel" style="margin-bottom:16px">
+      <h2 id="sumTitle">Across all filings</h2>
+      <p class="muted small" id="sumMeta" style="margin-top:0"></p>
+      <div id="sumCorpus"><div class="empty">Loading…</div></div>
+    </div>
+    <div class="panel">
+      <h2>Per filing</h2>
+      <input id="sumFilter" placeholder="Filter filings, e.g. 3m, pepsico 2022" style="width:100%;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);margin-bottom:8px">
+      <div id="sumDocs"></div>
+    </div>
+  </section>
+
+  <section id="ask" class="on">
+    <div class="panel">
+      <div class="askbar">
+        <textarea id="q" placeholder="Ask about the filings, e.g. What is the FY2018 capital expenditure amount (in USD millions) for 3M?"></textarea>
+        <select id="deadline" aria-label="Deadline">
+          <option value="10000">10 s deadline</option>
+          <option value="15000">15 s deadline</option>
+          <option value="20000" selected>20 s deadline</option>
+          <option value="30000">30 s deadline</option>
+        </select>
+        <button class="btn primary" id="go">Ask</button>
+      </div>
+      <div class="samples" id="samples"></div>
+      <div class="clock">
+        <div class="big" id="clock">20.0 s</div>
+        <div class="track" id="track"><div></div></div>
+        <div class="status muted" id="status">ready</div>
+      </div>
+      <div id="timing"></div>
+    </div>
+    <div class="grid" style="margin-top:16px">
+      <div class="panel">
+        <h2>What it did</h2>
+        <ul class="trace" id="trace"><li class="muted">Ledger lookup, searches and page reads appear here as they happen.</li></ul>
+      </div>
+      <div class="panel">
+        <h2>Answer <span class="muted small">— each claim is checked against its cited page</span></h2>
+        <div id="claims"><div class="empty">No question asked yet.</div></div>
+        <div id="conflicts"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="contra">
+    <div class="panel">
+      <h2>Where the filings disagree</h2>
+      <p class="muted small" style="margin-top:0">Found offline by grouping every ledger row on (company, line item, fiscal year) across filings: same statement, values more than 0.5% apart. Typically a restatement or reclassification in a later 10-K.</p>
+      <div class="tablewrap"><table id="contraTable"><thead><tr><th>Company</th><th>Line item</th><th>Period</th><th>Filing A</th><th>Filing B</th><th>Gap</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section id="eval">
+    <div class="cards" id="evalCards"></div>
+    <div class="panel" style="margin-bottom:16px" id="passPanel" hidden>
+      <h2>How the architecture improved, pass by pass</h2>
+      <p class="muted small" style="margin-top:0">Each pass fixes the largest failure bucket of the one before, measured on the same fixed 50-question sample (every 3rd FinanceBench question).</p>
+      <div class="tablewrap"><table id="passTable"></table></div>
+    </div>
+    <div class="panel" style="margin-bottom:16px">
+      <h2>Finding the right page: recall of the gold evidence page</h2>
+      <div class="tablewrap"><table id="retrTable"></table></div>
+      <p class="muted small">FinanceBench open-source set: 150 questions with a human-marked evidence page, searched over all 12k pages at once (the paper's "shared store" setting).</p>
+    </div>
+    <div class="panel">
+      <h2>Question by question</h2>
+      <div class="filter" id="evalFilter">
+        <button data-f="all" class="on">All</button>
+        <button data-f="ours">Only ours right</button>
+        <button data-f="base">Only baseline right</button>
+        <button data-f="both">Both right</button>
+        <button data-f="none">Both wrong</button>
+      </div>
+      <div class="tablewrap"><table id="evalRows"></table></div>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="panel">
+      <h2>Why this is not chunk-and-summarise</h2>
+      <div class="tablewrap"><table>
+        <tr><th></th><th>Chunk-and-summarise (baseline)</th><th>Veritas-RLM</th></tr>
+        <tr><td>What gets read</td><td>Top-k chunks for this question</td><td>Every page, once, offline, into a typed fact ledger (95k rows); the question then filters the ledger exactly</td></tr>
+        <tr><td>Search</td><td>Embedding similarity only</td><td>BM25 + dense (RRF) + regex sweeps + ledger lookup, chosen by a planner</td></tr>
+        <tr><td>Contradictions</td><td>Never compared</td><td>Ledger group-by across filings, shown with both pages</td></tr>
+        <tr><td>Citations</td><td>Whatever the model says</td><td>Fixed doc:page handles; each claim checked by MiniCheck against its page</td></tr>
+        <tr><td>Time limit</td><td>None</td><td>Hard deadline; partial results are verified and returned on time</td></tr>
+      </table></div>
+      <p class="muted small">Offline, once per corpus: text layer (pdfium) + Docling OCR for scanned pages → statement ledger (rule-based, every table row) and narrative ledger (LLM, with verbatim quotes) → Tantivy BM25 + BGE-M3/USearch vectors. Online: ledger first, then a ≤ 2-turn planner, ≤ 4 parallel page reads, streamed synthesis, batched verification — all under the deadline.</p>
+    </div>
+  </section>
+</main>
+
+<aside class="drawer" id="drawer" aria-label="Source page">
+  <header>
+    <div><b id="dTitle"></b><div class="muted small" id="dSub"></div></div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <div class="seg"><button data-v="text" class="on">Text</button><button data-v="pdf">PDF</button></div>
+      <button class="x" id="dClose">Close</button>
+    </div>
+  </header>
+  <div class="body" id="dBody"></div>
+</aside>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = n => Number(n).toLocaleString();
+const pct = x => (100 * x).toFixed(0) + "%";
+const STAGES = [["engine", "Engine", "--stage-engine"], ["plan", "Plan", "--stage-plan"], ["sub_llm", "Read pages", "--stage-sub"], ["synthesis", "Synthesis", "--stage-synth"], ["verify", "Verify", "--stage-verify"]];
+const SAMPLES = [
+  "What is the FY2018 capital expenditure amount (in USD millions) for 3M? Give a response to the question by relying on the details shown in the cash flow statement.",
+  "What is the year end FY2018 net PPNE for 3M? Answer in USD billions.",
+  "What was Corning's net income in FY2020, and do its 10-K filings agree on it?",
+  "If we exclude the impact of M&A, which segment has dragged down 3M's overall growth in 2022?",
+];
+
+// Tabs
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button, main section").forEach(x => x.classList.remove("on"));
+  b.classList.add("on"); $("#" + b.dataset.tab).classList.add("on");
+  if (b.dataset.tab === "contra") loadContra();
+  if (b.dataset.tab === "summary") loadSummary();
+  if (b.dataset.tab === "eval") loadEval();
+});
+
+// Corpus stats
+fetch("/stats").then(r => r.json()).then(s => {
+  $("#stats").innerHTML = [["pages", s.pages], ["filings", s.docs], ["scanned pages OCR'd", s.scanned], ["ledger facts", s.facts], ["contradictions", s.conflicts]]
+    .map(([k, v]) => `<span class="chip"><b>${fmt(v)}</b> ${k}</span>`).join("");
+});
+
+// Samples
+$("#samples").innerHTML = SAMPLES.map((q, i) => `<button data-i="${i}">${esc(q.length > 70 ? q.slice(0, 68) + "…" : q)}</button>`).join("");
+$("#samples").onclick = e => { const b = e.target.closest("button"); if (b) { $("#q").value = SAMPLES[b.dataset.i]; $("#q").focus(); } };
+$("#q").addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) ask(); });
+$("#go").onclick = ask;
+
+// Countdown
+let timer = null;
+function startClock(deadline) {
+  const t0 = performance.now(), bar = $("#track > div");
+  $("#track").classList.remove("late");
+  clearInterval(timer);
+  timer = setInterval(() => {
+    const el = performance.now() - t0, left = Math.max(0, deadline - el);
+    $("#clock").textContent = (left / 1000).toFixed(1) + " s";
+    bar.style.width = Math.min(100, 100 * el / deadline) + "%";
+    if (left < deadline * 0.15) $("#track").classList.add("late");
+  }, 50);
+  return t0;
+}
+function stopClock(answer) {
+  clearInterval(timer);
+  const left = answer.deadline_ms - answer.elapsed_ms;
+  $("#clock").textContent = (answer.elapsed_ms / 1000).toFixed(1) + " s";
+  $("#track > div").style.width = Math.min(100, 100 * answer.elapsed_ms / answer.deadline_ms) + "%";
+  const label = { complete: "complete", deadline_cut: "cut at deadline", error: "error" }[answer.status] || answer.status;
+  $("#status").className = "status " + answer.status;
+  $("#status").textContent = `${label} · ${(left / 1000).toFixed(1)} s to spare`;
+}
+
+// Claims
+let claims = [];
+function cites(ids) { return ids.map(id => `<button class="cite" data-page="${esc(id)}">${esc(id.replace(":p", " · p."))}</button>`).join(""); }
+function renderClaims() {
+  if (!claims.length) { $("#claims").innerHTML = '<div class="empty">Waiting for claims…</div>'; return; }
+  $("#claims").innerHTML = claims.map((c, i) => {
+    const v = c.verdict || "pending";
+    const label = v === "verified" ? "verified" : v === "unverified" ? "unverified" : "checking";
+    const score = c.score != null && v !== "pending" ? ` <span class="muted small">${c.score.toFixed(2)}</span>` : "";
+    return `<div class="claim" data-i="${i}"><span class="badge ${v}">${label}</span>${score} ${esc(c.text)}<div>${cites(c.page_ids)}</div></div>`;
+  }).join("");
+}
+function renderTrace(items) {
+  $("#trace").innerHTML = items.length ? items.map(t => {
+    const args = Object.entries(t.args || {}).filter(([k]) => k !== "question").map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`).join("  ");
+    return `<li><span class="tool ${t.tool}">${esc(t.tool)}</span> <span class="muted">→ ${t.result_count} hits · ${t.elapsed_ms} ms</span>${args ? `<div class="args">${esc(args.slice(0, 220))}</div>` : ""}</li>`;
+  }).join("") : '<li class="muted">…</li>';
+}
+function renderConflicts(conflicts) {
+  $("#conflicts").innerHTML = (conflicts || []).map(c =>
+    `<div class="conflict"><b>Filings disagree</b><div>${esc(c.claim_a)} ${cites([c.page_a])}</div><div>${esc(c.claim_b)} ${cites([c.page_b])}</div></div>`).join("");
+}
+function renderTiming(a) {
+  const total = a.deadline_ms, t = a.timings_ms || {};
+  const bars = STAGES.filter(([k]) => t[k] > 0).map(([k, name, color]) =>
+    `<div style="width:${100 * t[k] / total}%;background:var(${color})" title="${name}: ${t[k]} ms">${t[k] > total * 0.06 ? name : ""}</div>`).join("");
+  $("#timing").innerHTML = `<div class="timebar">${bars}</div><div class="legend">${STAGES.map(([k, name, color]) => `<span><i style="background:var(${color})"></i>${name} ${fmt(t[k] || 0)} ms</span>`).join("")}<span>· bar width = ${total / 1000} s deadline</span></div>`;
+}
+
+async function ask() {
+  const question = $("#q").value.trim();
+  if (!question) return;
+  const deadline = +$("#deadline").value;
+  $("#go").disabled = true;
+  claims = []; renderClaims(); renderTrace([]); renderConflicts([]); $("#timing").innerHTML = "";
+  $("#status").className = "status muted"; $("#status").textContent = "working…";
+  startClock(deadline);
+  const trace = [];
+  try {
+    const r = await fetch("/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, deadline_ms: deadline }) });
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, i); buf = buf.slice(i + 2);
+        const data = block.split("\n").filter(l => l.startsWith("data:")).map(l => l.slice(5)).join("\n");
+        if (!data) continue;
+        const e = JSON.parse(data);
+        if (e.type === "tool") { trace.push(e); renderTrace(trace); }
+        else if (e.type === "claim") { claims.push({ text: e.text, page_ids: e.page_ids }); renderClaims(); }
+        else if (e.type === "verdict") { if (claims[e.index]) { claims[e.index].verdict = e.verdict; claims[e.index].score = e.score; renderClaims(); } }
+        else if (e.type === "error") { $("#status").textContent = "error: " + e.message; }
+        else if (e.type === "done") {
+          claims = e.claims.map(c => ({ ...c, verdict: c.verdict || "unverified" }));
+          renderClaims(); renderConflicts(e.conflicts); renderTiming(e); stopClock(e);
+          if (!claims.length) $("#claims").innerHTML = '<div class="empty">No supported claim could be made within the deadline.</div>';
+        }
+      }
+    }
+  } catch (err) {
+    clearInterval(timer); $("#status").className = "status error"; $("#status").textContent = "error: " + err.message;
+  } finally { $("#go").disabled = false; }
+}
+
+// Page drawer
+let current = null, view = "text";
+document.addEventListener("click", e => {
+  const b = e.target.closest(".cite");
+  if (!b) return;
+  const claim = b.closest(".claim, .conflict, tr");
+  openPage(b.dataset.page, claim ? claim.textContent : "");
+});
+$("#dClose").onclick = () => $("#drawer").classList.remove("on");
+document.addEventListener("keydown", e => { if (e.key === "Escape") $("#drawer").classList.remove("on"); });
+document.querySelectorAll(".seg button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".seg button").forEach(x => x.classList.remove("on")); b.classList.add("on"); view = b.dataset.v; drawPage();
+});
+async function openPage(id, context) {
+  const r = await fetch("/page/" + encodeURIComponent(id));
+  if (!r.ok) return;
+  current = { page: await r.json(), context };
+  $("#drawer").classList.add("on"); drawPage();
+}
+function highlight(text, context) {
+  // Highlight the figures and long words the claim mentions, so the reader finds the evidence at a glance.
+  const nums = (context.match(/\(?\$?\d[\d,]*(?:\.\d+)?\)?%?/g) || []).map(n => n.replace(/[()$%]/g, "")).filter(n => n.replace(/\D/g, "").length >= 2);
+  const words = [...new Set(nums)].sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  let html = esc(text);
+  if (words.length) html = html.replace(new RegExp(`(${words.join("|")})`, "g"), "<mark>$1</mark>");
+  return html;
+}
+function drawPage() {
+  const p = current.page;
+  $("#dTitle").textContent = (p.doc_title || p.doc_id) + " · page " + p.page_no;
+  $("#dSub").textContent = p.page_id + (p.route === "scanned" ? " · scanned page (OCR)" : "");
+  if (view === "pdf") {
+    $("#dBody").innerHTML = `<iframe src="/pdf/${encodeURIComponent(p.doc_id)}#page=${p.page_no}" title="Source PDF"></iframe>`;
+  } else {
+    const body = [p.text, ...(p.tables_md || [])].join("\n\n");
+    $("#dBody").innerHTML = `<pre>${highlight(body, current.context)}</pre>`;
+    const m = $("#dBody mark"); if (m) m.scrollIntoView({ block: "center" });
+  }
+}
+
+// Summary
+let sumData = null;
+const bullet = b => `<div class="claim"><span class="badge ${b.verdict}">${b.verdict}</span> ${esc(b.text)}<div>${cites(b.page_ids)}</div></div>`;
+async function loadSummary() {
+  if (sumData) return;
+  const r = await fetch("/summary");
+  if (!r.ok) { $("#sumCorpus").innerHTML = '<div class="empty">No summary yet: run <code>python -m ledger summarise</code>.</div>'; return; }
+  sumData = await r.json();
+  const all = [...sumData.corpus.bullets, ...sumData.documents.flatMap(d => d.bullets)];
+  const ok = all.filter(b => b.verdict === "verified").length;
+  $("#sumMeta").textContent = `Built from ${fmt(sumData.fact_count)} ledger facts over ${fmt(sumData.page_count)} pages, not from retrieved chunks · ${ok}/${all.length} bullets verified against their pages · generated ${sumData.generated_at}`;
+  $("#sumCorpus").innerHTML = sumData.corpus.bullets.map(bullet).join("") || '<div class="empty">No bullets.</div>';
+  const draw = f => {
+    const words = f.toLowerCase().split(/\s+/).filter(Boolean);
+    const docs = sumData.documents.filter(d => d.bullets.length && words.every(w => (d.title + " " + d.doc_id).toLowerCase().includes(w)));
+    $("#sumDocs").innerHTML = docs.map(d => `<details${docs.length < 4 ? " open" : ""}><summary><b>${esc(d.title)}</b> <span class="muted small">${d.bullets.length} bullets</span></summary>${d.bullets.map(bullet).join("")}</details>`).join("") || '<div class="empty">No filing matches.</div>';
+  };
+  draw(""); $("#sumFilter").oninput = e => draw(e.target.value);
+}
+
+// Contradictions
+let contraLoaded = false;
+async function loadContra() {
+  if (contraLoaded) return; contraLoaded = true;
+  const rows = await (await fetch("/contradictions")).json();
+  const tb = $("#contraTable tbody");
+  if (!rows.length) { tb.innerHTML = '<tr><td colspan="6" class="empty">No contradictions in this ledger.</td></tr>'; return; }
+  rows.sort((x, y) => x.a.entity.localeCompare(y.a.entity) || x.a.metric.localeCompare(y.a.metric));
+  tb.innerHTML = rows.map(({ a, b }) => {
+    const gap = a.value_num && b.value_num ? Math.abs(a.value_num - b.value_num) / Math.max(Math.abs(a.value_num), Math.abs(b.value_num)) : null;
+    const parts = a.metric.split(" | ");
+    return `<tr><td>${esc(a.entity)}</td><td>${esc(parts.length > 1 ? parts[parts.length - 2] : a.metric)}<div class="muted small">${esc(parts[parts.length - 1])}</div></td><td>${esc(a.period)}</td>
+      <td class="num">${esc(a.value)}<div>${cites([a.page_id])}</div></td><td class="num">${esc(b.value)}<div>${cites([b.page_id])}</div></td><td class="num">${gap == null ? "" : (100 * gap).toFixed(1) + "%"}</td></tr>`;
+  }).join("");
+}
+
+// Eval
+let evalData = null;
+async function loadEval() {
+  if (evalData) return;
+  evalData = await (await fetch("/eval")).json();
+  const s = evalData.summary, n = s ? s.n : evalData.rows.length;
+  if (s) {
+    const card = (k, o, b, fmtv = v => `${v}<small> / ${n}</small>`) =>
+      `<div class="card"><div class="k">${k}</div><div class="vs"><div class="ours">Veritas<div class="v">${fmtv(o)}</div></div><div class="base">Baseline<div class="v">${fmtv(b)}</div></div></div></div>`;
+    const sec = v => `${(v / 1000).toFixed(1)}<small> s</small>`;
+    $("#evalCards").innerHTML =
+      card("Correct answers", s.veritas.correct, s.baseline.correct) +
+      card("Cited the gold page", s.veritas.cited_gold_page, s.baseline.cited_gold_page) +
+      card("Latency p50", s.veritas.p50_ms, s.baseline.p50_ms, sec) +
+      card("Latency p95", s.veritas.p95_ms, s.baseline.p95_ms, sec) +
+      `<div class="card"><div class="k">Deadline kept</div><div class="v">${n - (s.veritas.errors || 0)}<small> / ${n} answered by the 20 s deadline</small></div></div>`;
+  } else {
+    $("#evalCards").innerHTML = '<div class="card"><div class="k">Evaluation</div><div class="v"><small>not run yet</small></div></div>';
+  }
+  const rt = evalData.retrieval;
+  if (rt) {
+    const ks = Object.keys(Object.values(rt.modes)[0].recall);
+    const names = { bm25: "BM25 only", dense: "Dense (BGE-M3) only", hybrid: "Hybrid (BM25 + dense, RRF 1:3)", ledger: "Ledger lookup" };
+    $("#retrTable").innerHTML = `<tr><th>Retriever</th>${ks.map(k => `<th>R@${k}</th>`).join("")}<th>p50</th></tr>` +
+      Object.entries(rt.modes).map(([m, v]) => `<tr><td>${names[m] || m}</td>${ks.map(k => `<td class="num">${pct(v.recall[k])}</td>`).join("")}<td class="num">${v.p50_ms.toFixed(0)} ms</td></tr>`).join("");
+  }
+  const ps = (evalData.passes || []).filter(p => p.sample);
+  if (ps.length) {
+    $("#passPanel").hidden = false;
+    const b0 = ps[ps.length - 1].sample;
+    const cols = ["no answer", "retrieval miss", "read miss", "wrong despite gold page"];
+    $("#passTable").innerHTML = `<tr><th>Pass</th><th>What changed</th><th>Correct</th><th>Cited gold page</th><th>p50</th><th>p95</th>${cols.map(c => `<th>${c}</th>`).join("")}</tr>` +
+      ps.map(p => { const m = p.sample; return `<tr><td><b>${esc(p.pass)}</b></td><td class="small">${esc(p.note)}</td><td class="num">${m.correct}/${m.n}</td><td class="num">${m.cited_gold_page}</td>
+        <td class="num">${(m.p50_ms / 1000).toFixed(1)} s</td><td class="num">${(m.p95_ms / 1000).toFixed(1)} s</td>${cols.map(c => `<td class="num">${m.buckets[c]}</td>`).join("")}</tr>`; }).join("") +
+      `<tr class="muted"><td>baseline</td><td class="small">chunk-and-summarise: dense top-5 pages, one LLM call</td><td class="num">${b0.baseline_correct}/${b0.n}</td><td></td><td class="num">${(b0.baseline_p50_ms / 1000).toFixed(1)} s</td><td colspan="5"></td></tr>`;
+  }
+  drawRows("all");
+  $("#evalFilter").onclick = e => { const b = e.target.closest("button"); if (!b) return; $("#evalFilter .on").classList.remove("on"); b.classList.add("on"); drawRows(b.dataset.f); };
+}
+function drawRows(f) {
+  const keep = r => { const o = r.veritas.correct, b = r.baseline.correct; return f === "all" || (f === "ours" && o && !b) || (f === "base" && b && !o) || (f === "both" && o && b) || (f === "none" && !o && !b); };
+  const rows = evalData.rows.filter(keep);
+  const yn = v => v ? '<span class="yes">✓</span>' : '<span class="no">✗</span>';
+  $("#evalRows").innerHTML = `<tr><th>Question</th><th>Gold</th><th>Veritas</th><th>Baseline</th></tr>` + rows.map(r =>
+    `<tr><td>${esc(r.question)}<div>${cites(r.gold_pages)}</div></td><td>${esc(r.gold)}</td>
+     <td>${yn(r.veritas.correct)} ${esc(r.veritas.answer || "—")}<div>${cites(r.veritas.cited || [])}</div><div class="muted small">${(r.veritas.wall_ms / 1000).toFixed(1)} s</div></td>
+     <td>${yn(r.baseline.correct)} ${esc(r.baseline.answer || r.baseline.error || "—")}<div>${cites(r.baseline.cited || [])}</div><div class="muted small">${(r.baseline.wall_ms / 1000).toFixed(1)} s</div></td></tr>`).join("") +
+    (rows.length ? "" : '<tr><td colspan="4" class="empty">None.</td></tr>');
+}
+</script>
+</body>
+</html>

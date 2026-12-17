@@ -3,9 +3,20 @@
 `pages.jsonl` → `facts.jsonl`, `contradictions.jsonl`, `summary.json`. This is what makes the summary **complete**: every page is read once, and nothing depends on retrieval.
 SRS: FR-LED-1…8, latency §5.2.
 
+Two passes write the same `facts` schema:
+
+| Pass | Pages | How | Measured |
+|---|---|---|---|
+| **Statement ledger** (`python -m ledger tables`) | every page | rule-based: each statement row × each year column becomes a fact; canonical metric names (capex = "Purchases of PP&E"); the primary statement it came from (cash flow / balance sheet / income …) from the page header | 95,152 facts from 12,013 pages in ~27 s |
+| **Narrative ledger** (`python -m ledger extract`) | pages that are not primary statements | LLM per page, JSON schema, verbatim-quote check; fact_ids `f1001+` | see `docs/EVAL.md` |
+| **Contradictions** (`python -m ledger contradictions`) | all facts | group by (entity, metric, period, unit) across filings; primary statements only; > 0.5 % apart, same sign, ≤ 25 % apart (bigger gaps are different rows sharing a label) | 33 on the FinanceBench corpus in 0.5 s, mostly restatements |
+
+`veritas index --facts data/facts.jsonl --out data/index --facts-only` loads the facts (and a `contradictions.jsonl` next to them) without re-embedding.
+
 ```mermaid
 flowchart TB
-    P[(pages.jsonl)] --> EX[extract per page<br/>llama-server, json_schema,<br/>≥ 4 concurrent, temp 0]
+    P[(pages.jsonl)] --> TB[statement rows<br/>rule-based, every page] --> F
+    P --> EX[extract per narrative page<br/>llama-server, json_schema,<br/>≥ 4 concurrent, temp 0]
     EX --> QC{quote is an exact<br/>substring of the page?}
     QC -->|no| DROP[drop + count]
     QC -->|yes| N[normalise<br/>value_num, unit, period]

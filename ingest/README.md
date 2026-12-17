@@ -8,8 +8,8 @@ flowchart LR
     C[(data/corpus/)] --> H{sha256 in cache?}
     H -->|yes| OUT
     H -->|no| R[router: pypdfium2<br/>chars per page]
-    R -->|≥ 50 chars: digital| DG[Docling<br/>do_ocr=False<br/>TableFormer FAST]
-    R -->|< 50 chars: scanned| DS[Docling<br/>do_ocr=True<br/>page_range]
+    R -->|≥ 50 chars: digital| DG[pdfium text layer]
+    R -->|< 50 chars: scanned| DS[Docling OCR<br/>page_range, GPU→CPU fallback]
     DG & DS --> M[merge by page_no<br/>text + tables_md]
     M --> OUT[(pages.jsonl)]
     X[(xlsx)] --> T[sheet → Markdown table, one page per sheet] --> OUT
@@ -20,22 +20,27 @@ flowchart LR
 | ID | Requirement |
 |---|---|
 | ING-R1 | Run the router before Docling. Only pages below the threshold go to OCR. Threshold: 50 chars, configurable |
-| ING-R2 | Docling on CUDA (`AcceleratorOptions(device=CUDA)`), `TableFormerMode.FAST`; CPU workers run in parallel with the GPU worker |
+| ING-R2 | Docling (OCR) only for scanned pages; GPU when it has room, CPU on CUDA OOM |
 | ING-R3 | Group items by `item.prov[0].page_no`; do not rely on `export_to_markdown(page_no=…)` (it breaks trailing pages on long PDFs) |
-| ING-R4 | Tables go to `tables_md`, not to `text`, so that the engine and ledger can treat them separately |
+| ING-R4 | Tables go to `tables_md` when Docling parses them; on the text-layer path they stay inline in `text` (see ruling below) |
 | ING-R5 | Output is sorted by `(doc_id, page_no)`; `page_id` follows `contracts/README.md` |
 | ING-R6 | Validate every line against the schema before writing |
 | ING-R7 | Stop the LLM server while ingest runs (VRAM, SRS §6.1) |
 
-## Latency budget (offline, laptop)
+## Measured (FinanceBench corpus, 84 filings, 12,013 pages, this laptop)
 
-| Page type | Estimate per page |
+| Step | Time |
 |---|---|
-| Digital (GPU) | ≈ 0.4–0.7 s |
-| Scanned (GPU OCR) | ≈ 3–4 s |
-| **1,000 pages, ~10 % scanned** | **≤ 15 min** |
+| Text layer for all 12,013 pages (pdfium, 16 processes) | **6.3 s** |
+| OCR of the 105 pages without a text layer (Docling, CPU) | ~34 min CPU time; 80 pages yielded text, 25 are blank or image-only |
+| **1,000 born-digital pages** | **< 1 s** |
 
-These estimates are scaled from the Docling paper's L4/CPU numbers. Record measured values in the `parse_ms` field.
+Ruling (2026-12-16): born-digital pages use the PDF text layer directly instead of Docling. Docling over every page
+would take ~0.5 s/page (~100 min for 12k pages); the text layer keeps statement rows on one line, which the
+statement ledger parses, and FinanceBench's own gold evidence is a text-layer extraction. Cost: `tables_md` is empty
+for digital pages (tables stay inline in `text`); a Docling table pass can fill it later.
+
+Run: `uv run python -m ingest --corpus data/corpus --out data/pages.jsonl --cache data/cache [--no-ocr]`.
 
 ## First tasks
 

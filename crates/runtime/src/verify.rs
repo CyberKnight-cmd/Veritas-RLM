@@ -1,0 +1,262 @@
+//! MiniCheck-DeBERTa-v3-Large (ONNX via ort) claim verifier (FR-VER-1…3).
+use crate::answer::{Claim, Verdict};
+use anyhow::{anyhow, Result};
+use engine::Engine;
+use ort::session::Session;
+use ort::value::Tensor;
+use std::path::Path;
+use std::sync::Mutex;
+use tokenizers::{PaddingParams, Tokenizer, TruncationParams, TruncationStrategy};
+
+/// Calibrated on 16 labelled fixture claims (false ≤ 0.041, true ≥ 0.256); re-check on the real corpus.
+pub const DEFAULT_TAU: f32 = 0.15;
+const CHUNK_TOKENS: usize = 400;
+const MAX_LEN: usize = 512;
+const BATCH: usize = 8;
+
+pub struct Verifier {
+    session: Mutex<Session>,
+    /// The CPU model, to rebuild the session on when the GPU runs out of memory mid-run.
+    model: std::path::PathBuf,
+    on_cpu: std::sync::atomic::AtomicBool,
+    tok: Tokenizer,
+    /// Same tokenizer without truncation/padding, for counting and chunking whole pages.
+    raw: Tokenizer,
+    inputs: Vec<String>,
+    tau: f32,
+}
+
+/// The model the CPU runs: an fp32 export in `<dir>-fp32` when there is one (ONNX Runtime has no fast fp16
+/// kernels on CPU, so the fp16 export that fits the GPU is ~3x slower there), else the same model.
+pub fn cpu_model(model_dir: &Path) -> std::path::PathBuf {
+    let name = model_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let fp32 = model_dir.with_file_name(format!("{name}-fp32")).join("model.onnx");
+    if fp32.exists() { fp32 } else { model_dir.join("model.onnx") }
+}
+
+fn logits(s: &mut Session, feed: Vec<(String, Tensor<i64>)>) -> Result<Vec<f32>> {
+    let res = s.run(feed)?;
+    // fp32 or fp16 export (the fp16 one fits beside llama-server in 6 GB).
+    Ok(match res["logits"].try_extract_tensor::<f32>() {
+        Ok((_, l)) => l.to_vec(),
+        Err(_) => res["logits"].try_extract_tensor::<half::f16>()?.1.iter().map(|x| x.to_f32()).collect(),
+    })
+}
+
+impl Verifier {
+    pub fn load(model_dir: &Path, tau: f32) -> Result<Verifier> {
+        // CUDA when onnxruntime can load it, otherwise ort falls back to CPU.
+        let model = model_dir.join("model.onnx");
+        let env = engine::ort_env()?;
+        // GPU first; when llama-server leaves too little VRAM the CUDA session fails to allocate, so retry on CPU.
+        let gpu = Session::builder(&env)?
+            .with_execution_providers([ort::ep::CUDA::default()
+                // 6 GB card shared with llama-server: grow the arena only as needed.
+                .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested)
+                .build()
+                .error_on_failure()])
+            .map_err(|e| anyhow!("ort: {e}"))
+            .and_then(|mut b| b.commit_from_file(&model).map_err(|e| anyhow!("ort: {e}")));
+        let (session, on_cpu) = match gpu {
+            Ok(s) => (s, false),
+            Err(e) => {
+                // The full ort error is a page of text; the cause is nearly always llama-server holding the VRAM.
+                eprintln!("verifier: GPU busy, using CPU ({})", e.to_string().lines().next().unwrap_or_default().chars().take(80).collect::<String>());
+                (Session::builder(&env)?.commit_from_file(cpu_model(model_dir))?, true)
+            }
+        };
+        let inputs = session.inputs().iter().map(|o| o.name().to_string()).collect();
+        let mut raw = Tokenizer::from_file(model_dir.join("tokenizer.json")).map_err(|e| anyhow!(e))?;
+        raw.with_truncation(None).map_err(|e| anyhow!(e))?; // the exported tokenizer.json ships with truncation at 512
+        let mut tok = raw.clone();
+        tok.with_truncation(Some(TruncationParams { max_length: MAX_LEN, strategy: TruncationStrategy::OnlyFirst, ..Default::default() }))
+            .map_err(|e| anyhow!(e))?;
+        tok.with_padding(Some(PaddingParams::default()));
+        Ok(Verifier { session: Mutex::new(session), model: cpu_model(model_dir), on_cpu: on_cpu.into(), tok, raw, inputs, tau })
+    }
+
+    pub fn token_len(&self, text: &str) -> usize {
+        self.raw.encode(text, false).map_or(0, |e| e.len())
+    }
+
+    /// Windows of ≤ 400 tokens, cut at token offsets.
+    pub fn chunk(&self, text: &str) -> Vec<String> {
+        let Ok(enc) = self.raw.encode(text, false) else { return vec![text.to_string()] };
+        let offs = enc.get_offsets();
+        if offs.len() <= CHUNK_TOKENS {
+            return vec![text.to_string()];
+        }
+        offs.chunks(CHUNK_TOKENS)
+            .filter_map(|w| text.get(w.first()?.0..w.last()?.1))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// P(supported) for each `(premise chunk, claim)` pair.
+    pub fn score(&self, pairs: &[(String, String)]) -> Result<Vec<f32>> {
+        let mut out = Vec::with_capacity(pairs.len());
+        for batch in pairs.chunks(BATCH) {
+            let encs = self.tok.encode_batch(batch.to_vec(), true).map_err(|e| anyhow!(e))?;
+            let (b, l) = (encs.len(), encs[0].len());
+            let col = |f: &dyn Fn(&tokenizers::Encoding) -> &[u32]| -> Vec<i64> {
+                encs.iter().flat_map(|e| f(e).iter().map(|&x| x as i64)).collect()
+            };
+            let feed = || -> Result<Vec<(String, Tensor<i64>)>> {
+                let mut feed = Vec::new();
+                for name in &self.inputs {
+                    let data = match name.as_str() {
+                        "input_ids" => col(&|e| e.get_ids()),
+                        "attention_mask" => col(&|e| e.get_attention_mask()),
+                        "token_type_ids" => col(&|e| e.get_type_ids()),
+                        other => return Err(anyhow!("unexpected model input {other}")),
+                    };
+                    feed.push((name.clone(), Tensor::from_array(([b, l], data))?));
+                }
+                Ok(feed)
+            };
+            let mut s = self.session.lock().map_err(|_| anyhow!("verifier poisoned"))?;
+            let logits = match logits(&mut s, feed()?) {
+                Ok(l) => l,
+                // The GPU session can start fine and still run out of memory once llama-server grows: move to CPU for good.
+                Err(e) if !self.on_cpu.swap(true, std::sync::atomic::Ordering::SeqCst) => {
+                    eprintln!("verifier: GPU run failed ({e}); continuing on CPU");
+                    *s = Session::builder(&engine::ort_env()?)?.commit_from_file(&self.model)?;
+                    logits(&mut s, feed()?)?
+                }
+                Err(e) => return Err(e),
+            };
+            out.extend(logits.chunks(2).map(|z| 1.0 / (1.0 + (z[0] - z[1]).exp()))); // softmax(z)[1]
+        }
+        Ok(out)
+    }
+
+    /// Score = max over every chunk of every cited page (each prefixed with its document title) and, for
+    /// claims citing several pages, over the best chunk of each page joined into one premise.
+    pub fn verify(&self, engine: &Engine, claims: &mut [Claim]) -> Result<()> {
+        // Pass 1: single chunks. owner = (claim, page index within the claim).
+        let mut pairs = Vec::new();
+        let mut owner = Vec::new();
+        let mut bodies = vec![Vec::new(); claims.len()];
+        for (i, c) in claims.iter().enumerate() {
+            for (j, p) in engine.read_pages(&c.page_ids)?.into_iter().enumerate() {
+                bodies[i].push(p.body());
+                // Pages rarely repeat who they are about; the title supplies the entity.
+                let title = p.doc_title.as_deref().unwrap_or(&p.doc_id).to_string();
+                for ch in self.chunk(&p.body()) {
+                    pairs.push((format!("Document: {title}\n\n{ch}"), c.text.clone()));
+                    owner.push((i, j));
+                }
+            }
+        }
+        let scores = self.score(&pairs)?;
+        let mut best = vec![0.0f32; claims.len()];
+        let mut best_chunk: std::collections::BTreeMap<(usize, usize), (f32, usize)> = Default::default();
+        for (k, (&(i, j), &s)) in owner.iter().zip(&scores).enumerate() {
+            best[i] = best[i].max(s);
+            let e = best_chunk.entry((i, j)).or_insert((s, k));
+            if s > e.0 {
+                *e = (s, k);
+            }
+        }
+        // Pass 2: multi-page claims against their pages' best chunks joined.
+        let mut joined = Vec::new();
+        let mut joined_owner = Vec::new();
+        for (i, c) in claims.iter().enumerate() {
+            let parts: Vec<&str> = best_chunk.range((i, 0)..(i + 1, 0)).map(|(_, &(_, k))| pairs[k].0.as_str()).collect();
+            if parts.len() >= 2 {
+                joined.push((parts.join("\n\n"), c.text.clone()));
+                joined_owner.push(i);
+            }
+        }
+        for (i, s) in joined_owner.into_iter().zip(self.score(&joined)?) {
+            best[i] = best[i].max(s);
+        }
+        for ((c, s), pages) in claims.iter_mut().zip(best).zip(&bodies) {
+            // MiniCheck reads table rows poorly; a claim whose every figure sits on a matching line is supported.
+            let s = if s < self.tau && figures_on_page(&c.text, pages) { self.tau } else { s };
+            c.score = Some(s);
+            c.verdict = Some(if s >= self.tau { Verdict::Verified } else { Verdict::Unverified });
+        }
+        Ok(())
+    }
+}
+
+const STOP: [&str; 20] = ["with", "were", "that", "from", "this", "have", "been", "which", "their", "they", "period", "ending",
+    "year", "years", "fiscal", "million", "billion", "thousand", "thousands", "company"];
+
+/// Figures in `s` other than years, commas dropped ("(27,819)" -> "27819"). Fiscal years ("2026-27") are years.
+fn figures(s: &str) -> Vec<String> {
+    static FY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(19|20)\d\d[-–/](\d\d){1,2}\b").expect("static"));
+    FY.replace_all(s, " ")
+        .split(|ch: char| !(ch.is_ascii_digit() || ch == ',' || ch == '.'))
+        .map(|t| t.trim_matches(|ch| ch == ',' || ch == '.').replace(',', ""))
+        .filter(|t| t.starts_with(|ch: char| ch.is_ascii_digit()))
+        .filter(|t| !(t.len() == 4 && (t.starts_with("19") || t.starts_with("20"))))
+        .collect()
+}
+
+fn words(s: &str) -> std::collections::HashSet<String> {
+    s.split(|ch: char| !ch.is_alphabetic()).filter(|w| w.len() >= 4).map(str::to_lowercase).filter(|w| !STOP.contains(&w.as_str())).collect()
+}
+
+/// True when the claim has a figure and each one appears on a page line that shares a word with the claim,
+/// so "Revenue was $52" does not pass on a "Sales 52" row.
+pub fn figures_on_page(claim: &str, pages: &[impl AsRef<str>]) -> bool {
+    let (nums, cw) = (figures(claim), words(claim));
+    !nums.is_empty()
+        && nums.iter().all(|n| {
+            pages.iter().any(|p| {
+                let lines: Vec<&str> = p.as_ref().lines().collect();
+                // A table row's figures may wrap onto the line below its label.
+                (0..lines.len()).any(|i| figures(lines[i]).contains(n) && lines[i.saturating_sub(1)..=i].iter().any(|l| !words(l).is_disjoint(&cw)))
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cpu_model, figures_on_page};
+
+    #[test]
+    fn the_cpu_fallback_prefers_an_fp32_export_beside_the_fp16_one() {
+        let t = tempfile::tempdir().unwrap();
+        let (fp16, fp32) = (t.path().join("minicheck"), t.path().join("minicheck-fp32"));
+        std::fs::create_dir_all(&fp16).unwrap();
+        assert_eq!(cpu_model(&fp16), fp16.join("model.onnx"), "no fp32 export: the CPU runs the one there is");
+        std::fs::create_dir_all(&fp32).unwrap();
+        std::fs::write(fp32.join("model.onnx"), b"").unwrap();
+        assert_eq!(cpu_model(&fp16), fp32.join("model.onnx"));
+    }
+
+    const BESTBUY: &str = "Square Footage\nTotal square footage 38,658 39,011\nStores 1,238";
+    const JPM: &str = "Reductions:\nSales 52 9\nTotal reductions 1,036 1,194";
+
+    #[test]
+    fn figures_on_a_line_sharing_a_claim_word_count() {
+        assert!(figures_on_page("Fiscal 2019 total square footage was 38,658 (in thousands).", &[BESTBUY]));
+        assert!(figures_on_page("Net loss was $1.5 billion, or (27,819) thousand.", &["Net loss of $1.5 billion\nNet loss (27,819)"]));
+    }
+
+    #[test]
+    fn a_figure_on_an_unrelated_line_does_not() {
+        assert!(!figures_on_page("Revenue was $52 USD for the period ending 2023.", &[JPM]));
+    }
+
+    #[test]
+    fn every_figure_must_be_found() {
+        assert!(!figures_on_page("Total square footage was 38,658 and stores were 1,300.", &[BESTBUY]));
+        assert!(!figures_on_page("Capital expenditure was 1,600.", &["Capital expenditure (1,577)"]));
+    }
+
+    #[test]
+    fn fiscal_years_are_years_and_a_row_may_wrap_onto_the_next_line() {
+        let page = "Fiscal Deficit 1574431 1568936 1558492 1695768\n(4.8) (4.4) (4.4) (4.3)\nRevenue Deficit 564296";
+        assert!(figures_on_page("The fiscal deficit for 2026-27 (Budget Estimates) is ₹1695768 crore, which is 4.3% of GDP.", &[page]));
+        assert!(!figures_on_page("The fiscal deficit for 2026-27 is 4.9% of GDP.", &[page]));
+    }
+
+    #[test]
+    fn years_alone_prove_nothing() {
+        assert!(!figures_on_page("Square footage grew in 2019.", &["Square footage 2019 2018"]));
+    }
+}

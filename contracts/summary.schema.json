@@ -27,7 +27,8 @@
             "fact_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
             "page_ids": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
             "verdict": { "enum": ["verified", "unverified"] },
-            "score": { "type": "number" }
+            "score": { "type": "number" },
+            "conflict": { "type": "boolean", "description": "Contradiction between filings: shown as a conflict, never verified" }
           }
         } }
       }

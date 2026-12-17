@@ -1,0 +1,15 @@
+# question	expected (regex, commas removed)	cited document (substring of doc id)
+What is the fiscal deficit for 2026-27 (Budget Estimates) and what share of GDP is it?	1695768[^.]*4\.3|4\.3[^.]*1695768	budget-at-a-glance
+How much did agricultural production decline in 1957-58 according to the RBI Report on Currency and Finance?	8\.4	scan-rbi-currency
+How much is allocated to Defence in the 2026-27 Budget Estimates?	594585	budget
+How has the fiscal deficit as a share of GDP moved from 2024-25 actuals to the 2026-27 Budget Estimates?	4\.8.*4\.3	budget-at-a-glance
+What is the total expenditure of the Government of India in the 2026-27 Budget Estimates?	5347315	budget
+What is the effective capital expenditure in the 2026-27 Budget Estimates?	1714523	budget
+How much is budgeted for interest payments in 2026-27?	1403972	budget
+What are the revenue deficit and the effective revenue deficit for 2026-27 as a share of GDP?	1\.5.*0\.3|0\.3.*1\.5	budget-at-a-glance
+What level of foodgrain production was expected for 1958-59 according to the RBI report?	73 million	scan-rbi-currency
+What was the output of rice in 1958-59 according to the RBI report?	29\.7	scan-rbi-currency
+By how much did US industrial output fall in 1958 according to the RBI report?	6\.6	scan-rbi-currency
+How did Brazil change its discount rate according to the RBI report?	8 ?(per ?cent|%)	scan-rbi-currency
+What is the Economic Survey's nowcast of real GDP growth for Q3 of FY26?	\b7 ?(per ?cent|%)	economic-survey
+What is the corporation tax estimate for 2026-27 in the Receipt Budget?	1231000	receipt-budget

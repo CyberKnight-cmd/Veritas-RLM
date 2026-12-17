@@ -100,7 +100,7 @@ Priority: **M** = must (the PS requires it), **S** = should, **C** = could. Owne
 |---|---|---|
 | FR-VER-1 | Score every `(cited text, claim)` pair with MiniCheck (DeBERTa-v3-large variant, exported to ONNX, run with `ort`) in batches | M |
 | FR-VER-2 | Premise = the cited page split into ≤ 400-token chunks; claim score = max over chunks of all cited pages | M |
-| FR-VER-3 | score ≥ τ → `verified`; below → `unverified` (shown with a label, never as verified). τ defaults to 0.5 and is calibrated on fixtures | M |
+| FR-VER-3 | score ≥ τ → `verified`; below → `unverified` (shown with a label, never as verified). τ = 0.15, calibrated on 16 labelled fixture claims (false ≤ 0.041, true ≥ 0.256); re-check on the real corpus | M |
 | FR-VER-4 | Exposed as `veritas verify --in claims.jsonl` for the ledger summary | M |
 
 ### 3.6 Demo and evaluation (B)
@@ -195,11 +195,11 @@ stateDiagram-v2
 
 | Resident on GPU during queries | Estimate |
 |---|---|
-| Qwen3.5-4B Q4_K_M weights | 2.6 GB |
-| KV cache, `-c 32768 -np 4` (hybrid DeltaNet, mostly linear layers) | ≈ 0.6–1.0 GB |
-| llama.cpp compute buffers | ≈ 0.5 GB |
-| MiniCheck DeBERTa-v3-large, FP16 ONNX | ≈ 0.9 GB |
-| **Total** | **≈ 4.6–5.0 GB** |
+| llama-server, Qwen3.5-4B Q4_K_M, `-c 16384 -np 4 -ub 256` (weights + KV + buffers) | **4.07 GB measured** |
+| MiniCheck DeBERTa-v3-large, FP16 ONNX (832 MB) + arena | ≈ 1.0 GB |
+| **Total** | **≈ 5.1 GB of 6.1 GB** |
+
+Measured: with `-c 32768 -ub 512` llama-server takes 4.9 GB and the verifier fails to allocate. The verifier falls back to CPU if CUDA allocation fails, but CPU takes 5.1 s for 40 claims (over budget), so keep the smaller llama-server settings.
 
 The query embedding model runs on CPU. Docling and the LLM are never on the GPU at the same time: ingest runs first, then the server is started.
 
