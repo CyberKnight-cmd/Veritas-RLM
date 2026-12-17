@@ -13,12 +13,28 @@ pub const DEFAULT_TAU: f32 = 0.15;
 const CHUNK_TOKENS: usize = 400;
 const MAX_LEN: usize = 512;
 const BATCH: usize = 8;
+const GPU_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn gpu_session(model: &Path) -> Result<Session> {
+    Session::builder(&engine::ort_env()?)?
+        .with_execution_providers([ort::ep::CUDA::default()
+            // 6 GB card shared with llama-server: grow the arena only as needed.
+            .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested)
+            .build()
+            .error_on_failure()])
+        .map_err(|e| anyhow!("ort: {e}"))
+        .and_then(|mut b| b.commit_from_file(model).map_err(|e| anyhow!("ort: {e}")))
+}
 
 pub struct Verifier {
     session: Mutex<Session>,
     /// The CPU model, to rebuild the session on when the GPU runs out of memory mid-run.
     model: std::path::PathBuf,
     on_cpu: std::sync::atomic::AtomicBool,
+    /// The GPU model, when the GPU is wanted (questions), and when to try it again after a fallback: one busy
+    /// moment must not leave a whole session on the slow CPU.
+    gpu_model: Option<std::path::PathBuf>,
+    retry_gpu_at: Mutex<Option<std::time::Instant>>,
     tok: Tokenizer,
     /// Same tokenizer without truncation/padding, for counting and chunking whole pages.
     raw: Tokenizer,
@@ -65,18 +81,10 @@ impl Verifier {
         let env = engine::ort_env()?;
         if !gpu {
             let session = Session::builder(&env)?.commit_from_file(cpu_model(model_dir))?;
-            return Self::finish(model_dir, tau, session, true);
+            return Self::finish(model_dir, tau, session, true, None);
         }
         // GPU first; when llama-server leaves too little VRAM the CUDA session fails to allocate, so retry on CPU.
-        let gpu = Session::builder(&env)?
-            .with_execution_providers([ort::ep::CUDA::default()
-                // 6 GB card shared with llama-server: grow the arena only as needed.
-                .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested)
-                .build()
-                .error_on_failure()])
-            .map_err(|e| anyhow!("ort: {e}"))
-            .and_then(|mut b| b.commit_from_file(&model).map_err(|e| anyhow!("ort: {e}")));
-        let (session, on_cpu) = match gpu {
+        let (session, on_cpu) = match gpu_session(&model) {
             Ok(s) => (s, false),
             Err(e) => {
                 // The full ort error is a page of text; the cause is nearly always llama-server holding the VRAM.
@@ -84,10 +92,11 @@ impl Verifier {
                 (Session::builder(&env)?.commit_from_file(cpu_model(model_dir))?, true)
             }
         };
-        Self::finish(model_dir, tau, session, on_cpu)
+        Self::finish(model_dir, tau, session, on_cpu, Some(model))
     }
 
-    fn finish(model_dir: &Path, tau: f32, session: Session, on_cpu: bool) -> Result<Verifier> {
+    fn finish(model_dir: &Path, tau: f32, session: Session, on_cpu: bool, gpu_model: Option<std::path::PathBuf>) -> Result<Verifier> {
+        let retry = (on_cpu && gpu_model.is_some()).then(|| std::time::Instant::now() + GPU_RETRY);
         let inputs = session.inputs().iter().map(|o| o.name().to_string()).collect();
         let mut raw = Tokenizer::from_file(model_dir.join("tokenizer.json")).map_err(|e| anyhow!(e))?;
         raw.with_truncation(None).map_err(|e| anyhow!(e))?; // the exported tokenizer.json ships with truncation at 512
@@ -95,7 +104,25 @@ impl Verifier {
         tok.with_truncation(Some(TruncationParams { max_length: MAX_LEN, strategy: TruncationStrategy::OnlyFirst, ..Default::default() }))
             .map_err(|e| anyhow!(e))?;
         tok.with_padding(Some(PaddingParams::default()));
-        Ok(Verifier { session: Mutex::new(session), model: cpu_model(model_dir), on_cpu: on_cpu.into(), tok, raw, inputs, tau })
+        Ok(Verifier { session: Mutex::new(session), model: cpu_model(model_dir), on_cpu: on_cpu.into(), gpu_model, retry_gpu_at: Mutex::new(retry), tok, raw, inputs, tau })
+    }
+
+    /// After a fallback, tries the GPU again once its retry time has come (a failed try costs about a second).
+    fn back_to_gpu(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (Some(model), Ok(mut at)) = (&self.gpu_model, self.retry_gpu_at.lock()) else { return };
+        if !self.on_cpu.load(SeqCst) || at.is_none_or(|t| std::time::Instant::now() < t) {
+            return;
+        }
+        match (gpu_session(model), self.session.lock()) {
+            (Ok(g), Ok(mut s)) => {
+                *s = g;
+                self.on_cpu.store(false, SeqCst);
+                *at = None;
+                eprintln!("verifier: back on the GPU");
+            }
+            _ => *at = Some(std::time::Instant::now() + GPU_RETRY),
+        }
     }
 
     pub fn token_len(&self, text: &str) -> usize {
@@ -117,6 +144,7 @@ impl Verifier {
 
     /// P(supported) for each `(premise chunk, claim)` pair.
     pub fn score(&self, pairs: &[(String, String)]) -> Result<Vec<f32>> {
+        self.back_to_gpu();
         let mut out = Vec::with_capacity(pairs.len());
         for batch in pairs.chunks(BATCH) {
             let encs = self.tok.encode_batch(batch.to_vec(), true).map_err(|e| anyhow!(e))?;
@@ -140,10 +168,13 @@ impl Verifier {
             let mut s = self.session.lock().map_err(|_| anyhow!("verifier poisoned"))?;
             let logits = match logits(&mut s, feed()?) {
                 Ok(l) => l,
-                // The GPU session can start fine and still run out of memory once llama-server grows: move to CPU for good.
+                // The GPU session can start fine and still run out of memory: move to the CPU, and try the GPU again later.
                 Err(e) if !self.on_cpu.swap(true, std::sync::atomic::Ordering::SeqCst) => {
                     eprintln!("verifier: GPU out of memory, continuing on CPU ({})", brief(&e));
                     *s = Session::builder(&engine::ort_env()?)?.commit_from_file(&self.model)?;
+                    if let Ok(mut at) = self.retry_gpu_at.lock() {
+                        *at = Some(std::time::Instant::now() + GPU_RETRY);
+                    }
                     logits(&mut s, feed()?)?
                 }
                 Err(e) => return Err(e),
@@ -267,6 +298,19 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/minicheck");
         let v = Verifier::load_cpu(&dir, DEFAULT_TAU).unwrap();
         assert!(v.on_cpu.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    #[ignore = "needs models/minicheck and a free GPU"]
+    fn a_verifier_that_fell_back_returns_to_the_gpu_when_it_is_free() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/minicheck");
+        let v = Verifier::load(&dir, DEFAULT_TAU).unwrap();
+        v.on_cpu.store(true, SeqCst);
+        *v.retry_gpu_at.lock().unwrap() = Some(std::time::Instant::now());
+        v.score(&[("Revenue was 5.".into(), "Revenue was 5.".into())]).unwrap();
+        assert!(!v.on_cpu.load(SeqCst));
+        assert!(v.retry_gpu_at.lock().unwrap().is_none());
     }
 
     #[test]
