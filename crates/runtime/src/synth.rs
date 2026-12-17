@@ -35,11 +35,23 @@ pub fn compute_inline(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// A cited id as read, or a bare page ("p5") mapped to the one read page it can mean ("attention:p5").
+fn resolve(id: &str, allowed: &HashSet<&str>) -> Option<String> {
+    if allowed.contains(id) {
+        return Some(id.to_string());
+    }
+    let mut hits = allowed.iter().filter(|a| a.rsplit_once(':').is_some_and(|(_, page)| page == id));
+    match (hits.next(), hits.next()) {
+        (Some(only), None) => Some(only.to_string()),
+        _ => None,
+    }
+}
+
 fn parse(line: &str, allowed: &HashSet<&str>) -> Option<Claim> {
     let c: Claim = serde_json::from_str(line.trim()).ok()?;
-    let ok = !c.text.trim().is_empty() && !c.page_ids.is_empty() && c.page_ids.iter().all(|p| allowed.contains(p.as_str()));
-    ok.then_some(())?;
-    Some(Claim::new(compute_inline(&c.text)?, c.page_ids))
+    let ids: Vec<String> = c.page_ids.iter().map(|p| resolve(p, allowed)).collect::<Option<_>>()?;
+    (!c.text.trim().is_empty() && !ids.is_empty()).then_some(())?;
+    Some(Claim::new(compute_inline(&c.text)?, ids))
 }
 
 pub async fn synthesize(
@@ -93,4 +105,25 @@ pub async fn synthesize(
     };
     within(budget.t_cut, run).await;
     claims
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+    use std::collections::HashSet;
+
+    #[test]
+    fn a_bare_page_number_resolves_to_the_one_document_that_has_it() {
+        // Seen live: a document named "attention" made the model cite "p5" for "attention:p5".
+        let allowed: HashSet<&str> = ["attention:p5", "attention:p9"].into();
+        let c = parse(r#"{"text": "The base model uses 8 heads.", "page_ids": ["p5"]}"#, &allowed).expect("resolved");
+        assert_eq!(c.page_ids, ["attention:p5"]);
+    }
+
+    #[test]
+    fn an_ambiguous_or_unknown_page_is_still_rejected() {
+        let allowed: HashSet<&str> = ["a:p5", "b:p5"].into();
+        assert!(parse(r#"{"text": "x", "page_ids": ["p5"]}"#, &allowed).is_none(), "two documents have p5");
+        assert!(parse(r#"{"text": "x", "page_ids": ["a:p7"]}"#, &allowed).is_none(), "never read");
+    }
 }

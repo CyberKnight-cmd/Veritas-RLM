@@ -20,6 +20,13 @@ const VERIFY_BATCH: usize = 8;
 const VERIFY_WAIT: Duration = Duration::from_millis(200);
 const LEDGER_FACTS: usize = 20;
 const LEDGER_PAGES: usize = 3;
+const SEARCH_HITS: usize = 20;
+
+/// Hits allowed per document: 4 keeps one filing from crowding out the rest, but a set of one or two
+/// documents must still fill the reading list.
+fn per_doc_cap(docs: usize) -> usize {
+    4.max(SEARCH_HITS.div_ceil(docs.max(1)))
+}
 
 /// One ledger row as a fact line for the planner and synthesis.
 fn ledger_line(f: &engine::Fact) -> String {
@@ -206,10 +213,11 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
         Plan::Tasks(tasks) => tasks,
         _ => {
             let t0 = std::time::Instant::now();
-            let found = ctx.engine.hybrid_search(question, 20, 4).unwrap_or_default();
+            let cap = per_doc_cap(ctx.engine.doc_count());
+            let found = ctx.engine.hybrid_search(question, SEARCH_HITS, cap).unwrap_or_default();
             let entry = crate::answer::TraceEntry {
                 tool: "hybrid_search".into(),
-                args: serde_json::json!({"query": question, "top_k": 20, "per_doc_cap": 4}),
+                args: serde_json::json!({"query": question, "top_k": SEARCH_HITS, "per_doc_cap": cap}),
                 elapsed_ms: ms(t0.elapsed()),
                 result_count: found.len(),
             };
@@ -341,4 +349,14 @@ pub async fn ask(ctx: &Ctx, question: &str, deadline: Duration, tx: mpsc::Sender
     let a = answer(if cut { Status::DeadlineCut } else { Status::Complete }, claims, conflicts, t, trace);
     emit(Event::Done(a.clone())).await;
     a
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_single_document_is_not_capped_below_the_reading_list() {
+        assert_eq!(super::per_doc_cap(1), 20);
+        assert_eq!(super::per_doc_cap(2), 10);
+        assert_eq!(super::per_doc_cap(84), 4, "many documents: no filing crowds out the rest");
+    }
 }

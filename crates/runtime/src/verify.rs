@@ -43,11 +43,30 @@ fn logits(s: &mut Session, feed: Vec<(String, Tensor<i64>)>) -> Result<Vec<f32>>
     })
 }
 
+/// The first line of an ort error, cut short: the full text is a page of CUDA internals.
+fn brief(e: &dyn std::fmt::Display) -> String {
+    e.to_string().lines().next().unwrap_or_default().chars().take(80).collect()
+}
+
 impl Verifier {
+    /// GPU first, CPU when the GPU is busy: for questions, where the deadline needs the GPU.
     pub fn load(model_dir: &Path, tau: f32) -> Result<Verifier> {
+        Self::load_on(model_dir, tau, true)
+    }
+
+    /// CPU only: for background work (summaries), so it never takes the GPU from the app's questions.
+    pub fn load_cpu(model_dir: &Path, tau: f32) -> Result<Verifier> {
+        Self::load_on(model_dir, tau, false)
+    }
+
+    fn load_on(model_dir: &Path, tau: f32, gpu: bool) -> Result<Verifier> {
         // CUDA when onnxruntime can load it, otherwise ort falls back to CPU.
         let model = model_dir.join("model.onnx");
         let env = engine::ort_env()?;
+        if !gpu {
+            let session = Session::builder(&env)?.commit_from_file(cpu_model(model_dir))?;
+            return Self::finish(model_dir, tau, session, true);
+        }
         // GPU first; when llama-server leaves too little VRAM the CUDA session fails to allocate, so retry on CPU.
         let gpu = Session::builder(&env)?
             .with_execution_providers([ort::ep::CUDA::default()
@@ -61,10 +80,14 @@ impl Verifier {
             Ok(s) => (s, false),
             Err(e) => {
                 // The full ort error is a page of text; the cause is nearly always llama-server holding the VRAM.
-                eprintln!("verifier: GPU busy, using CPU ({})", e.to_string().lines().next().unwrap_or_default().chars().take(80).collect::<String>());
+                eprintln!("verifier: GPU busy, using CPU ({})", brief(&e));
                 (Session::builder(&env)?.commit_from_file(cpu_model(model_dir))?, true)
             }
         };
+        Self::finish(model_dir, tau, session, on_cpu)
+    }
+
+    fn finish(model_dir: &Path, tau: f32, session: Session, on_cpu: bool) -> Result<Verifier> {
         let inputs = session.inputs().iter().map(|o| o.name().to_string()).collect();
         let mut raw = Tokenizer::from_file(model_dir.join("tokenizer.json")).map_err(|e| anyhow!(e))?;
         raw.with_truncation(None).map_err(|e| anyhow!(e))?; // the exported tokenizer.json ships with truncation at 512
@@ -119,7 +142,7 @@ impl Verifier {
                 Ok(l) => l,
                 // The GPU session can start fine and still run out of memory once llama-server grows: move to CPU for good.
                 Err(e) if !self.on_cpu.swap(true, std::sync::atomic::Ordering::SeqCst) => {
-                    eprintln!("verifier: GPU run failed ({e}); continuing on CPU");
+                    eprintln!("verifier: GPU out of memory, continuing on CPU ({})", brief(&e));
                     *s = Session::builder(&engine::ort_env()?)?.commit_from_file(&self.model)?;
                     logits(&mut s, feed()?)?
                 }
@@ -199,23 +222,59 @@ fn words(s: &str) -> std::collections::HashSet<String> {
     s.split(|ch: char| !ch.is_alphabetic()).filter(|w| w.len() >= 4).map(str::to_lowercase).filter(|w| !STOP.contains(&w.as_str())).collect()
 }
 
+/// Years in `s` as written, "FY" dropped: "2019", "2026-27".
+fn years(s: &str) -> Vec<String> {
+    static Y: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:FY)?((?:19|20)\d\d(?:[-–/](?:\d\d){1,2})?)\b").expect("static"));
+    Y.captures_iter(s).map(|c| c[1].replace('–', "-").replace('/', "-")).collect()
+}
+
 /// True when the claim has a figure and each one appears on a page line that shares a word with the claim,
-/// so "Revenue was $52" does not pass on a "Sales 52" row.
+/// so "Revenue was $52" does not pass on a "Sales 52" row. A claim that names years must also place each
+/// figure in one of them: the year is on the row itself, or the figure sits under that year in the nearest
+/// header line above (columns counted from the right), so "2024 was 80" fails where 80 is the 2023 column.
+/// shortcut: a claim naming two years accepts a figure under either; pair figures with years if swaps show up.
 pub fn figures_on_page(claim: &str, pages: &[impl AsRef<str>]) -> bool {
-    let (nums, cw) = (figures(claim), words(claim));
+    let (nums, cw, cy) = (figures(claim), words(claim), years(claim));
+    let placed = |lines: &[&str], i: usize, n: &str| {
+        if cy.is_empty() || years(lines[i]).iter().any(|y| cy.contains(y)) {
+            return true;
+        }
+        let row = figures(lines[i]);
+        let Some(header) = lines[..i].iter().rev().take(40).map(|l| years(l)).find(|y| y.len() >= 2) else { return false };
+        row.iter().rev().enumerate().any(|(r, f)| f == n && header.iter().rev().nth(r).is_some_and(|y| cy.contains(y)))
+    };
     !nums.is_empty()
         && nums.iter().all(|n| {
             pages.iter().any(|p| {
                 let lines: Vec<&str> = p.as_ref().lines().collect();
                 // A table row's figures may wrap onto the line below its label.
-                (0..lines.len()).any(|i| figures(lines[i]).contains(n) && lines[i.saturating_sub(1)..=i].iter().any(|l| !words(l).is_disjoint(&cw)))
+                (0..lines.len()).any(|i| {
+                    figures(lines[i]).contains(n) && lines[i.saturating_sub(1)..=i].iter().any(|l| !words(l).is_disjoint(&cw)) && placed(&lines, i, n)
+                })
             })
         })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cpu_model, figures_on_page};
+    use super::{brief, cpu_model, figures_on_page, Verifier, DEFAULT_TAU};
+    use anyhow::anyhow;
+
+    #[test]
+    #[ignore = "needs models/minicheck"]
+    fn background_verifier_never_takes_the_gpu() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/minicheck");
+        let v = Verifier::load_cpu(&dir, DEFAULT_TAU).unwrap();
+        assert!(v.on_cpu.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn gpu_errors_are_cut_to_one_short_line() {
+        let e = anyhow!("CUDA failure 2: out of memory {}\nstack trace...", "x".repeat(200));
+        let b = brief(&e);
+        assert!(b.starts_with("CUDA failure 2") && b.chars().count() == 80 && !b.contains('\n'));
+    }
 
     #[test]
     fn the_cpu_fallback_prefers_an_fp32_export_beside_the_fp16_one() {
@@ -228,7 +287,7 @@ mod tests {
         assert_eq!(cpu_model(&fp16), fp32.join("model.onnx"));
     }
 
-    const BESTBUY: &str = "Square Footage\nTotal square footage 38,658 39,011\nStores 1,238";
+    const BESTBUY: &str = "Square Footage 2019 2018\nTotal square footage 38,658 39,011\nStores 1,238";
     const JPM: &str = "Reductions:\nSales 52 9\nTotal reductions 1,036 1,194";
 
     #[test]
@@ -250,7 +309,7 @@ mod tests {
 
     #[test]
     fn fiscal_years_are_years_and_a_row_may_wrap_onto_the_next_line() {
-        let page = "Fiscal Deficit 1574431 1568936 1558492 1695768\n(4.8) (4.4) (4.4) (4.3)\nRevenue Deficit 564296";
+        let page = "2024-25 2025-26 2025-26 2026-27\nFiscal Deficit 1574431 1568936 1558492 1695768\n(4.8) (4.4) (4.4) (4.3)\nRevenue Deficit 564296";
         assert!(figures_on_page("The fiscal deficit for 2026-27 (Budget Estimates) is ₹1695768 crore, which is 4.3% of GDP.", &[page]));
         assert!(!figures_on_page("The fiscal deficit for 2026-27 is 4.9% of GDP.", &[page]));
     }
@@ -258,5 +317,21 @@ mod tests {
     #[test]
     fn years_alone_prove_nothing() {
         assert!(!figures_on_page("Square footage grew in 2019.", &["Square footage 2019 2018"]));
+    }
+
+    #[test]
+    fn a_figure_from_another_years_column_does_not_count() {
+        let page = "Revenue       2024    2023\n               100      80\n";
+        assert!(!figures_on_page("Revenue in 2024 was 80.", &[page]), "80 sits under 2023");
+        assert!(figures_on_page("Revenue in 2024 was 100.", &[page]));
+        assert!(figures_on_page("Revenue in 2023 was 80.", &[page]));
+    }
+
+    #[test]
+    fn a_dated_claim_needs_the_year_on_its_line_or_a_header_to_place_it() {
+        assert!(!figures_on_page("Revenue in 2024 was 100.", &["Revenue 100 80"]), "no header: which column is 2024 is unknown");
+        assert!(figures_on_page("Revenue in 2024 was 100.", &["In 2024 revenue reached 100."]));
+        let page = "2024-25 2025-26 2025-26 2026-27\nFiscal Deficit 1574431 1568936 1558492 1695768";
+        assert!(!figures_on_page("The fiscal deficit for 2026-27 is ₹1574431 crore.", &[page]), "that is the 2024-25 column");
     }
 }

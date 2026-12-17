@@ -58,3 +58,10 @@ fn build_reports_embedding_progress_up_to_every_page() {
     assert_eq!(seen.last(), Some(&(total, total)));
     assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "{seen:?}");
 }
+
+#[test]
+fn opening_a_workspace_with_no_index_says_what_to_do() {
+    let t = tempfile::tempdir().unwrap();
+    let e = engine::Engine::open(&t.path().join("index")).err().expect("no index must fail");
+    assert!(e.to_string().contains("veritas add"), "{e}");
+}

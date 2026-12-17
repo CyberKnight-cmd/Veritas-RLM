@@ -232,7 +232,8 @@ async fn main() -> Result<()> {
         }
         Cmd::Verify { input, out } => {
             let engine = engine::Engine::open(&cfg.index_dir)?;
-            let v = Verifier::load(&cfg.minicheck_dir, cfg.tau)?;
+            // Only background work (summaries) calls this: stay off the GPU the app's questions need.
+            let v = Verifier::load_cpu(&cfg.minicheck_dir, cfg.tau)?;
             let mut claims: Vec<Claim> = engine::load_jsonl(&input)?;
             v.verify(&engine, &mut claims)?;
             let mut f = std::io::BufWriter::new(std::fs::File::create(&out)?);
