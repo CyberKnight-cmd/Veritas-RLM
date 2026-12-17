@@ -31,9 +31,9 @@ timings are stored in `data/eval/`.
 
 | | **Veritas** | RAG baseline |
 |---|---:|---:|
-| **Correct, all 150** | **66 (44%)** | 48 (32%) |
+| **Correct, all 150** | **65 (43%)** | 48 (32%) |
 | Metrics-generated (50) | **28** | 12 |
-| Novel-generated (50) | **21** | 16 |
+| Novel-generated (50) | **20** | 16 |
 | Domain-relevant (50) | 17 | 20 |
 | Read the gold page | **113** | 71 |
 | Cited the gold page | **69** | 62 |
@@ -60,7 +60,7 @@ against the baseline on the same 4B model.
 - **The ledger wins where RAG is weakest.** On statement figures with arithmetic, 28 against 12: the ledger
   holds the exact line items across years, and the program, not the model, does the arithmetic.
 - **Finding is mostly solved; reading is the ceiling.** Veritas read the gold page for 113 questions (RAG:
-  71). Of its 84 misses, 50 had the gold page among the pages read and got it wrong, 26 never
+  71). Of its 85 misses, 50 had the gold page among the pages read and got it wrong, 27 never
   found it, and 8 gave no answer. A bigger model closes most of the remaining gap without any change to
   the design.
 - **Judgement questions are a draw.** When the answer is an opinion over a whole filing, reading the most
@@ -79,6 +79,11 @@ figures to match exactly, with scale words (`tests/test_eval_grader.py`), and ev
 | v1 (all 150) | 59 → 50 | 62 → 47 |
 | v8 (all 150) | 80 → 66 | 64 → 48 |
 | v8 full-page baseline | | 64 → 50 |
+
+A second review (Codex, on PR #5) found the strict version still treated `$2,000` as the year 2000 and dropped
+it, so `$500` passed for "$2,000 revenue and $500 profit". Only bare four-digit tokens count as years now. This
+moved three v10 answers from the shortcut to the judge: one Veritas answer was wrong ("20.1 % vs 20.1 %, no
+increase" for a rise from 20 % to 20.1 %), so Veritas went from 66 to 65; RAG's two were right and it stays at 48.
 
 Of the 14 Veritas answers that flipped to wrong in v8, 11 were genuinely wrong (for example Amcor's adjusted
 EBITDA given as 540 instead of 2,018) and 3 were correct or partly correct answers the judge now rejects (for
@@ -102,7 +107,7 @@ sets, single documents, robustness), not for this sample.
 | v7 | + narrative facts from prose (LLM pass over every page) | 16 | 16 | 6.6 s |
 | v8 | v5 + figure check; GPU shared with another program; reading list cut to 6 pages by a bug | 16 | 16 | 12.1 s |
 | v9 | bugs from the internet-PDF test fixed (below); 8 pages again | 17 | 16 | 11.1 s |
-| v10 | + prompts trimmed to fit, verifier returns to the GPU | 17 | 16 | 8.9 s |
+| v10 | + prompts trimmed to fit, verifier returns to the GPU | 16 | 16 | 8.9 s |
 
 - **Computed arithmetic (v5) is the largest single gain**, on the questions where small models fail most.
 - **The planner and per-page extraction calls (v1, v2) cost time without buying accuracy** with a 4B model, so

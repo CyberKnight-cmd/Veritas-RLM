@@ -23,3 +23,9 @@ def test_true_matches_still_pass():
 
 def test_no_gold_number_is_left_to_the_judge():
     assert numeric_match("yes", "Yes, it did.") is None
+
+
+def test_an_amount_in_the_year_range_is_still_an_amount():
+    # Codex review on PR #5: "$2,000" was dropped as the year 2000.
+    assert not numeric_match("$500", "$2,000 revenue and $500 profit")
+    assert numeric_match("$2,000 revenue and $500 profit", "$2,000 revenue and $500 profit")
