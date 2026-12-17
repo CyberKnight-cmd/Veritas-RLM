@@ -24,7 +24,7 @@ llm_slots = 2
 
 - `--jinja` uses the chat template inside the GGUF, so any model with one works.
 - `--reasoning-budget 0` turns off "thinking" for Qwen3-style models (claims must stream fast). Drop it for a model without a thinking mode.
-- `-c` is the total context, split across `llm_slots` parallel slots. Each slot needs about 5k tokens for the largest prompt (8 page excerpts plus ledger rows), so keep `c / llm_slots ≥ 8192`.
+- `-c` is the total context, split across `llm_slots` parallel slots. Each slot needs about 5k tokens for the largest prompt (8 page excerpts plus ledger rows), so keep `c / llm_slots ≥ 8192`. On a 6-8 GB GPU keep `-c 16384`: at 32768 the model server takes the memory the verifier needs, and every answer is verified on the CPU instead (about 9 s instead of under 1 s).
 - `llm_slots`: background work (narrative facts, summaries) takes all but two slots, leaving two for questions. On a 6 GB card keep 2: more leaves no VRAM for the verifier, which then falls back to the CPU (about 20 s per answer instead of 1 s).
 
 Another OpenAI-compatible server (vLLM, for example) should work if it supports `response_format` JSON schemas: start it yourself and set `llm_url`. This is untested; veritas checks llama-server's `/health`, so it will warn that no model server is running even when yours is.
@@ -43,8 +43,8 @@ Before the model, the verifier also accepts a claim whose every figure appears o
 
 | Machine | What setup.sh picks | Expect |
 |---|---|---|
-| NVIDIA GPU, 6-8 GB (tested: RTX 4050 Laptop) | llama.cpp CUDA build, all layers on GPU, 2 slots, verifier on GPU | answers in ~7 s; ~45-50 tok/s decode |
-| NVIDIA GPU, 12 GB+ | same, 4 slots | faster background work |
+| NVIDIA GPU, 6-8 GB (tested: RTX 4050 Laptop) | llama.cpp CUDA build, all layers on GPU, 16k context, 2 slots, verifier on GPU | answers in 3-10 s; ~45-50 tok/s decode |
+| NVIDIA GPU, 12 GB+ | same, 32k context, 4 slots | faster background work |
 | AMD / Intel GPU (Vulkan) | llama.cpp Vulkan build | not yet tested |
 | Apple silicon | llama.cpp Metal build | not yet tested |
 | CPU only | llama.cpp CPU build, 1 slot, 90 s deadline | answers in tens of seconds; everything still works |
