@@ -68,7 +68,10 @@ def select_facts(facts: list[dict]) -> list[dict]:
 
 def _line(f: dict) -> str:
     q = f" | {f['qualifier']}: {f['qualifier_text']}" if f.get("qualifier", "none") != "none" and f.get("qualifier_text") else ""
-    return f"[{f['fact_id']}] {f['kind']} | {f['metric']} | {f['value']} {f.get('unit') or ''} | {f.get('period') or '-'}{q}"
+    # The value as written, then its normalised form, as the runtime's ledger rows show it: "1,577 (= 1577000000 USD)".
+    v, u = f.get("value_num"), f.get("unit")
+    num = f" (= {int(v) if float(v).is_integer() else v} {u})" if v is not None and u else ""
+    return f"[{f['fact_id']}] {f['kind']} | {f['metric']} | {f['value']}{num} | {f.get('period') or '-'}{q}"
 
 
 def summarise_doc(chat: Chat, doc_id: str, title: str, facts: list[dict]) -> dict:

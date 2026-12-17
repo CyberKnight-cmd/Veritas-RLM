@@ -5,11 +5,10 @@ A row is a line ending in exactly as many numbers as the nearest year header abo
 """
 import re
 
+from ledger.units import page_scale
+
 YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 NUM = r"(?:\$\s*)?(?:\(\s*\$?\s*[\d,]*\d(?:\.\d+)?\s*\)|-?[\d,]*\d(?:\.\d+)?|—|–)"
-SCALES = [(re.compile(r"\bin\s+billions|\(billions\)", re.I), 1e9),
-          (re.compile(r"\bin\s+millions|\(millions\)|\$\s*millions|millions of", re.I), 1e6),
-          (re.compile(r"\bin\s+thousands|\(thousands\)|thousands of", re.I), 1e3)]
 
 # Canonical names for the metrics analysts ask about; the raw label is kept after " | ".
 ALIASES = [
@@ -90,13 +89,11 @@ def _header_years(line: str) -> list[str] | None:
     return years if all(n <= 31 for n in rest) else None  # only years and day numbers ("December 31, 2018")
 
 
-def _scale(text: str) -> float | None:
-    return next((s for rx, s in SCALES if rx.search(text)), None)
-
-
 def statement_facts(page: dict, entity: str, annual: bool) -> list[dict]:
     text = page["text"]
-    scale = _scale(text)
+    # The header's scale ("in millions", "₹ crore") and currency; US filings rarely name one, so USD as before.
+    scale, currency = page_scale(text)
+    currency = currency or "USD"
     stmt = statement_type(text)
     lines = text.split("\n")
     years: list[str] | None = None
@@ -141,9 +138,9 @@ def statement_facts(page: dict, entity: str, annual: bool) -> list[dict]:
             if pct:
                 unit, vn = "%", v
             elif per_share:
-                unit, vn = "USD/share", v
+                unit, vn = f"{currency}/share", v
             else:
-                unit, vn = ("USD", v * scale) if scale else (None, v)
+                unit, vn = (currency, v * scale) if scale else (None, v)
             facts.append({
                 "fact_id": f"{page['page_id']}:f{len(facts) + 1}",
                 "page_id": page["page_id"],

@@ -14,6 +14,7 @@ from typing import Callable
 
 from contracts.validate import validate_obj
 from ledger.tables import doc_meta, statement_type
+from ledger.units import fact_quantity
 
 FACT_OFFSET = 1000  # fact_ids f1–f999 belong to the table pass on the same page
 PAGE_CHARS = 8000  # ~2.4k tokens: page + prompt + output fit one 4,096-token llama-server slot
@@ -94,6 +95,7 @@ def page_facts(page: dict, chat: Chat) -> list[dict] | None:
             continue  # an invented quote means an unsupported fact
         if guessed_column(r.get("period"), r["quote"]):
             continue  # table rows belong to the table pass, which reads the column headers
+        q = fact_quantity(r["kind"], r["value"], page["text"])  # "₹1,250 crore" -> 12500000000 INR; dates stay None
         f = {
             "fact_id": f"{page['page_id']}:f{FACT_OFFSET + len(out) + 1}",
             "page_id": page["page_id"],
@@ -102,8 +104,8 @@ def page_facts(page: dict, chat: Chat) -> list[dict] | None:
             "entity": entity,
             "metric": r["metric"],
             "value": r["value"],
-            "value_num": None,
-            "unit": None,
+            "value_num": q.value if q else None,
+            "unit": q.unit if q else None,
             "period": r.get("period"),
             "qualifier": r.get("qualifier") or "none",
             "qualifier_text": r.get("qualifier_text"),
