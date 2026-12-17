@@ -37,7 +37,8 @@ def page_hit(cited: list[str], gold: set[str], tol: int = 1) -> bool:
 
 
 SCALE = {"thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
-FIGURE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion|trillion)?", re.I)
+FIGURE = re.compile(r"([$₹€£]\s*)?(\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion|trillion)?", re.I)
+YEAR = re.compile(r"(?:19|20)\d\d")
 
 
 def numbers(s: str) -> list[float]:
@@ -45,9 +46,11 @@ def numbers(s: str) -> list[float]:
 
 
 def figures(s: str) -> list[tuple[float, str | None, int]]:
-    """(value, scale word, decimals shown) for each number, years dropped unless there is nothing else."""
-    out = [(float(n.replace(",", "")), w.lower() if w else None, len(n.split(".")[1]) if "." in n else 0) for n, w in FIGURE.findall(s)]
-    rest = [f for f in out if not (f[1] is None and f[2] == 0 and 1900 <= f[0] <= 2099)]
+    """(value, scale word, decimals shown) for each number, years dropped unless there is nothing else.
+    A year is a bare 4-digit token: "$2,000" or "2,000" is an amount."""
+    found = [(cur, n, w) for cur, n, w in FIGURE.findall(s)]
+    out = [(float(n.replace(",", "")), w.lower() if w else None, len(n.split(".")[1]) if "." in n else 0) for _, n, w in found]
+    rest = [f for f, (cur, n, w) in zip(out, found) if cur or w or not YEAR.fullmatch(n)]
     return rest or out
 
 

@@ -17,7 +17,7 @@
 > rows it names, re-reads the best pages under fixed `doc:page` handles, writes atomic claims whose arithmetic is
 > computed by the program rather than the model, and has every claim checked against its cited pages by an
 > independent verifier, all under a hard deadline. On **FinanceBench** (150 questions over 84 SEC filings,
-> 12,013 pages), with the same 4B model on the same laptop, Veritas answers **66 / 150** against **48 / 150**
+> 12,013 pages), with the same 4B model on the same laptop, Veritas answers **65 / 150** against **48 / 150**
 > for a standard RAG pipeline, and **28 / 50** against **12 / 50** on questions that need statement figures
 > and arithmetic. It reaches the page holding the answer for **113** questions against 71. It also answers
 > 11 / 14 hand-checked questions on an unseen 1,816-page set, a third of it 1950s photocopies, and 8 / 10 on PDFs
@@ -97,9 +97,9 @@ gold's are the same set, otherwise an LLM judge with a strict rubric.
 
 | | **Veritas** | RAG baseline |
 |---|---:|---:|
-| **Correct, all 150** | **66 (44%)** | 48 (32%) |
+| **Correct, all 150** | **65 (43%)** | 48 (32%) |
 | Statement figures and arithmetic (50) | **28** | 12 |
-| Open-ended (50) | **21** | 16 |
+| Open-ended (50) | **20** | 16 |
 | Analyst judgement (50) | 17 | 20 |
 | Read the page holding the answer | **113** | 71 |
 | Cited the page holding the answer | **69** | 62 |
@@ -134,7 +134,7 @@ clearly apart; the later passes are kept for what they fix on other documents, n
 | v6 | answer first, at most 3 claims (reverted) | 15 | 16 |
 | v7 | narrative facts from prose (LLM over every page) | 16 | 16 |
 | v9 | v5 + column-aware figure check, verifier fallbacks, citation repair | 17 | 16 |
-| **v10** | **v9 + prompt trimming, GPU recovery** (all 150: 66 vs 48) | **17** | 16 |
+| **v10** | **v9 + prompt trimming, GPU recovery** (all 150: 65 vs 48) | **16** | 16 |
 
 Two findings: **finding is mostly solved, reading is the ceiling** (most misses read the right page and
 misread it: a bigger model, not a better retriever, closes the gap), and **computed arithmetic is the single
