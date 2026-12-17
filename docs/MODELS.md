@@ -18,7 +18,7 @@ To use another GGUF chat model, point `veritas.toml` at it:
 
 ```toml
 model = "/models/Qwen3-8B-Q4_K_M.gguf"
-llama_args = ["-ngl", "99", "-c", "32768", "-ub", "256", "--jinja", "--reasoning-budget", "0"]
+llama_args = ["-ngl", "99", "-c", "16384", "-ub", "256", "--jinja", "--reasoning-budget", "0"]
 llm_slots = 2
 ```
 

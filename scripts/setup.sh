@@ -117,8 +117,9 @@ step "8/8 Configuration"
 if [ ! -f veritas.toml ]; then
   case "$GPU" in
     cpu) ngl=0; slots=1; ctx=16384; deadline=90000 ;;   # CPU-only: slow but complete answers
-    *) ngl=99; ctx=32768; deadline=20000
-       slots=$([ "${VRAM_MB:-0}" -ge 12000 ] && echo 4 || echo 2) ;;  # 6-8 GB cards need room for the verifier
+    *) ngl=99; deadline=20000
+       # 8k tokens a slot; on 6-8 GB cards a bigger context leaves the verifier no VRAM (it falls back to the slow CPU).
+       if [ "${VRAM_MB:-0}" -ge 12000 ]; then slots=4; ctx=32768; else slots=2; ctx=16384; fi ;;
   esac
   cat > veritas.toml <<EOF
 # Written by scripts/setup.sh; see docs/MODELS.md to swap models.
