@@ -36,25 +36,47 @@ def page_hit(cited: list[str], gold: set[str], tol: int = 1) -> bool:
     return any(d == gd and abs(p - gp) <= tol for d, p in map(_split, cited) for gd, gp in g)
 
 
+SCALE = {"thousand": 1e3, "million": 1e6, "billion": 1e9, "trillion": 1e12}
+FIGURE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(thousand|million|billion|trillion)?", re.I)
+
+
 def numbers(s: str) -> list[float]:
     return [float(m.replace(",", "")) for m in re.findall(r"\d[\d,]*(?:\.\d+)?", s)]
 
 
+def figures(s: str) -> list[tuple[float, str | None, int]]:
+    """(value, scale word, decimals shown) for each number, years dropped unless there is nothing else."""
+    out = [(float(n.replace(",", "")), w.lower() if w else None, len(n.split(".")[1]) if "." in n else 0) for n, w in FIGURE.findall(s)]
+    rest = [f for f in out if not (f[1] is None and f[2] == 0 and 1900 <= f[0] <= 2099)]
+    return rest or out
+
+
 def numeric_match(answer: str, gold: str) -> bool | None:
-    """None when the gold answer has no number (left to the judge)."""
-    g = numbers(gold)
+    """True only when the answer's figures and the gold's are the same set (each side's every figure matches one
+    on the other), so "$100" never passes for "$100 million" and a gold figure quoted as context beside a
+    different answer does not count. False sends the answer to the LLM judge; None: the gold has no number."""
+    g = figures(gold)
     if not g:
         return None
-    target = g[0]
-    cands = numbers(answer)
     # A percentage on one side and a ratio on the other ("79.81%" vs gold "0.8") is the same answer.
-    if ("%" in answer) != ("%" in gold):
-        scale = 0.01 if "%" in answer else 100.0
-        cands += [a * scale for a in cands]
-    # 1 % tolerance, plus rounding of the gold's last shown decimal (0.8 covers 0.7981).
-    decimals = len(gold.split(".")[-1].rstrip("%").strip()) if "." in gold else 0
-    tol = max(0.01 * abs(target), 0.5 * 10 ** -decimals if decimals else 0)
-    return any(abs(a - target) <= tol + 1e-9 for a in cands)
+    scales = [1.0] if ("%" in answer) == ("%" in gold) else [1.0, 0.01 if "%" in answer else 100.0]
+    a = figures(answer)
+
+    def same(af: tuple, gf: tuple) -> bool:
+        gv, gw, gd = gf
+        # 1 % tolerance, plus rounding of the gold's last shown decimal (0.8 covers 0.7981).
+        tol = max(0.01 * abs(gv), 0.5 * 10 ** -gd if gd else 0) + 1e-9
+        for k in scales:
+            av = af[0] * k
+            # A gold with a scale word needs the same magnitude; a bare gold ("$1577.00", in millions) takes any.
+            if gw and af[1] != gw:
+                if af[1] is None or abs(av * SCALE[af[1]] - gv * SCALE[gw]) > tol * SCALE[gw]:
+                    continue
+            if abs(av - gv) <= tol or (gw and af[1] and af[1] != gw):
+                return True
+        return False
+
+    return bool(a) and all(any(same(x, y) for x in a) for y in g) and all(any(same(x, y) for y in g) for x in a)
 
 
 def _post(url: str, body: dict, timeout: float = 120) -> dict:
