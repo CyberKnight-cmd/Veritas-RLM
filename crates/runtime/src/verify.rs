@@ -257,7 +257,7 @@ fn words(s: &str) -> std::collections::HashSet<String> {
 fn years(s: &str) -> Vec<String> {
     static Y: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:FY)?((?:19|20)\d\d(?:[-–/](?:\d\d){1,2})?)\b").expect("static"));
-    Y.captures_iter(s).map(|c| c[1].replace('–', "-").replace('/', "-")).collect()
+    Y.captures_iter(s).map(|c| c[1].replace(['–', '/'], "-")).collect()
 }
 
 /// True when the claim has a figure and each one appears on a page line that shares a word with the claim,
