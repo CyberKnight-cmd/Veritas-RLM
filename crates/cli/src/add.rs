@@ -231,6 +231,10 @@ pub fn run(ws: &Path, sources: &[PathBuf], mut note: impl FnMut(Note)) -> Result
             note(say(Stage::Read, format!("could not read {skip}"), None));
         }
     })?;
+    // Every PDF unreadable (encrypted, damaged, not a PDF): stop here rather than report an empty set as ready.
+    if std::fs::metadata(&pages).map_or(true, |m| m.len() == 0) {
+        bail!("could not read any PDF{}", if report.skipped.is_empty() { String::new() } else { format!(": {}", report.skipped.join("; ")) });
+    }
     note(say(Stage::Facts, "extracting table facts".into(), Some(0.0)));
     python(&["-m", "ledger", "tables", "--pages", &s(&pages), "--out", &s(&ws.join("facts.tables.jsonl"))], |_| {})?;
     report.facts = ledger_and_index(ws, Stage::Facts, &mut note)?;
