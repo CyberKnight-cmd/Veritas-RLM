@@ -5,7 +5,7 @@ use crate::llm::{ChatRequest, LlmClient, Message};
 use crate::prompts;
 use crate::subtask::Extracted;
 use futures::StreamExt;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const MAX_TOKENS: f32 = 400.0;
 
@@ -35,16 +35,42 @@ pub fn compute_inline(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// A cited id as read, or a bare page ("p5") mapped to the one read page it can mean ("attention:p5").
-fn resolve(id: &str, allowed: &HashSet<&str>) -> Option<String> {
-    if allowed.contains(id) {
+/// Words of 4+ letters and figures (digit-group commas removed), lowercased: what a claim shares with its page.
+fn terms(s: &str) -> HashSet<String> {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\d+(?:[.,]\d+)*|[a-z]{4,}").expect("static"));
+    RE.find_iter(&s.to_lowercase()).map(|m| m.as_str().replace(',', "")).collect()
+}
+
+/// A cited id as read, or a bare page ("p5") mapped to the read page it means ("attention:p5"): the one document
+/// read with that page, or, when several were (every short document has a p1), the one whose excerpts share
+/// strictly the most of the claim's words and figures. A tie is never guessed: the claim is rejected.
+fn resolve(id: &str, claim: &str, read: &HashMap<&str, String>) -> Option<String> {
+    if read.contains_key(id) {
         return Some(id.to_string());
     }
-    let mut hits = allowed.iter().filter(|a| a.rsplit_once(':').is_some_and(|(_, page)| page == id));
-    match (hits.next(), hits.next()) {
-        (Some(only), None) => Some(only.to_string()),
-        _ => None,
+    let hits: Vec<&str> = read.keys().copied().filter(|a| a.rsplit_once(':').is_some_and(|(_, page)| page == id)).collect();
+    match hits[..] {
+        [] => None,
+        [only] => Some(only.to_string()),
+        _ => {
+            let want = terms(claim);
+            let mut scored: Vec<(usize, &str)> = hits.iter().map(|&h| (terms(&read[h]).intersection(&want).count(), h)).collect();
+            scored.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            (scored[0].0 > scored[1].0).then(|| scored[0].1.to_string())
+        }
     }
+}
+
+/// Every excerpt the model was given, joined per page id (a page can come as a ledger line and as a window).
+fn read_pages(facts: &[Extracted]) -> HashMap<&str, String> {
+    let mut read: HashMap<&str, String> = HashMap::new();
+    for f in facts {
+        let t = read.entry(f.page_id.as_str()).or_default();
+        t.push_str(&f.text);
+        t.push('\n');
+    }
+    read
 }
 
 /// `(prompt tokens, context size)` from llama-server's error for a prompt longer than a slot.
@@ -74,9 +100,9 @@ fn request(question: &str, facts: &[Extracted], max_tokens: u32) -> ChatRequest 
     }
 }
 
-fn parse(line: &str, allowed: &HashSet<&str>) -> Option<Claim> {
+fn parse(line: &str, read: &HashMap<&str, String>) -> Option<Claim> {
     let c: Claim = serde_json::from_str(line.trim()).ok()?;
-    let ids: Vec<String> = c.page_ids.iter().map(|p| resolve(p, allowed)).collect::<Option<_>>()?;
+    let ids: Vec<String> = c.page_ids.iter().map(|p| resolve(p, &c.text, read)).collect::<Option<_>>()?;
     (!c.text.trim().is_empty() && !ids.is_empty()).then_some(())?;
     Some(Claim::new(compute_inline(&c.text)?, ids))
 }
@@ -106,7 +132,7 @@ pub async fn synthesize(
                 },
             }
         };
-        let allowed: HashSet<&str> = facts[..n].iter().map(|f| f.page_id.as_str()).collect();
+        let read = read_pages(&facts[..n]);
         let (mut said, mut repeats) = (HashSet::new(), 0);
         // Small models sometimes loop on one sentence: keep the first, and stop once it repeats twice running.
         let mut accept = |c: Claim| {
@@ -124,12 +150,12 @@ pub async fn synthesize(
             buf.push_str(&delta);
             while let Some(i) = buf.find('\n') {
                 let line: String = buf.drain(..=i).collect();
-                if parse(&line, &allowed).is_some_and(&mut accept) {
+                if parse(&line, &read).is_some_and(&mut accept) {
                     return;
                 }
             }
         }
-        if let Some(c) = parse(&buf, &allowed) {
+        if let Some(c) = parse(&buf, &read) {
             accept(c);
         }
     };
@@ -140,7 +166,7 @@ pub async fn synthesize(
 #[cfg(test)]
 mod tests {
     use super::parse;
-    use std::collections::HashSet;
+    use std::collections::HashMap;
 
     fn ex(page: &str, chars: usize) -> super::Extracted {
         super::Extracted { text: "x".repeat(chars), page_id: page.into() }
@@ -163,18 +189,50 @@ mod tests {
         assert_eq!(super::fitting(&facts[..1], 9000, 8192, 400), 1, "always keeps the best page");
     }
 
+    fn read<'a>(pages: &[(&'a str, &str)]) -> HashMap<&'a str, String> {
+        pages.iter().map(|&(id, text)| (id, text.to_string())).collect()
+    }
+
     #[test]
     fn a_bare_page_number_resolves_to_the_one_document_that_has_it() {
         // Seen live: a document named "attention" made the model cite "p5" for "attention:p5".
-        let allowed: HashSet<&str> = ["attention:p5", "attention:p9"].into();
-        let c = parse(r#"{"text": "The base model uses 8 heads.", "page_ids": ["p5"]}"#, &allowed).expect("resolved");
+        let r = read(&[("attention:p5", ""), ("attention:p9", "")]);
+        let c = parse(r#"{"text": "The base model uses 8 heads.", "page_ids": ["p5"]}"#, &r).expect("resolved");
         assert_eq!(c.page_ids, ["attention:p5"]);
     }
 
     #[test]
     fn an_ambiguous_or_unknown_page_is_still_rejected() {
-        let allowed: HashSet<&str> = ["a:p5", "b:p5"].into();
-        assert!(parse(r#"{"text": "x", "page_ids": ["p5"]}"#, &allowed).is_none(), "two documents have p5");
-        assert!(parse(r#"{"text": "x", "page_ids": ["a:p7"]}"#, &allowed).is_none(), "never read");
+        let r = read(&[("a:p5", "x"), ("b:p5", "x")]);
+        assert!(parse(r#"{"text": "x", "page_ids": ["p5"]}"#, &r).is_none(), "two documents have p5");
+        assert!(parse(r#"{"text": "x", "page_ids": ["a:p7"]}"#, &r).is_none(), "never read");
+    }
+
+    #[test]
+    fn a_bare_page_shared_by_several_documents_goes_to_the_one_whose_text_holds_the_claim() {
+        // Seen live: two one-page documents, the model cited "p1", and the right answer was dropped.
+        let r = read(&[
+            ("rotated:p1", "The ferry to Skerry Island departs at 07:45 and returns at 18:20 every weekday."),
+            ("upside-scan:p1", "Keeper: J. Abernathy The Skerry light was relit on 9 May 1971.\nLIGHTHOUSE LOG"),
+        ]);
+        let c = parse(r#"{"text": "The Skerry light was relit on 9 May 1971.", "page_ids": ["p1"]}"#, &r).expect("resolved");
+        assert_eq!(c.page_ids, ["upside-scan:p1"]);
+        let c = parse(r#"{"text": "The ferry departs at 07:45.", "page_ids": ["p1"]}"#, &r).expect("resolved");
+        assert_eq!(c.page_ids, ["rotated:p1"]);
+    }
+
+    #[test]
+    fn figures_match_with_or_without_digit_group_commas() {
+        let r = read(&[("a:p1", "Revenue was 8,412 in 2026."), ("b:p1", "Revenue was 7,905 in 2025.")]);
+        let c = parse(r#"{"text": "Revenue was 8412 in 2026.", "page_ids": ["p1"]}"#, &r).expect("resolved");
+        assert_eq!(c.page_ids, ["a:p1"]);
+    }
+
+    #[test]
+    fn a_bare_page_that_matches_two_documents_equally_is_rejected() {
+        let r = read(&[("a:p1", "Net income rose in 2026."), ("b:p1", "Net income fell in 2026."), ("c:p2", "Net income 2026")]);
+        assert!(parse(r#"{"text": "Net income changed in 2026.", "page_ids": ["p1"]}"#, &r).is_none(), "a tie is not guessed");
+        let c = parse(r#"{"text": "Net income rose.", "page_ids": ["a:p1", "p2"]}"#, &r).expect("exact id and the only p2");
+        assert_eq!(c.page_ids, ["a:p1", "c:p2"]);
     }
 }
