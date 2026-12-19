@@ -12,6 +12,7 @@ what proves it works: the benchmark corpus, the evaluation against a RAG baselin
 | `chart.py` | Draws the README's results chart (`docs/assets/results.svg`) from a stored run |
 | `retrieval.py` | Recall@k of the gold page per retriever (BM25, dense, hybrid, ledger), no LLM |
 | `check.py` + `india-finance.tsv` | End-to-end check on any workspace: real `veritas ask` calls graded against expected answers and cited documents |
+| `stress/` | Stress test on varied PDFs (scans, slides, charts, contracts, French, short-document folders, broken files, 600 pages) with known answers ([README](stress/README.md)) |
 | `questions.txt` | Example questions for the FinanceBench workspace (↑ in the Ask box) |
 | `demo_subset.py` | A narrative-heavy page subset for quick ledger experiments |
 | `web/` | A minimal browser view of the HTTP API (`veritas serve`), kept for API testing |
