@@ -97,7 +97,8 @@ fn verifier(cfg: &Config) -> Option<Arc<Verifier>> {
     }
 }
 
-fn add(ws: &std::path::Path, paths: &[String], llm: Option<(&str, usize)>) -> Result<()> {
+/// Adds `paths` to the workspace, then, given a config, enriches it (narrative facts and the summary).
+fn add(ws: &std::path::Path, paths: &[String], enrich_with: Option<&Config>) -> Result<()> {
     let sources: Vec<PathBuf> = paths.iter().map(|p| cli::add::expand(p)).collect();
     println!("workspace {}", ws.display());
     let r = cli::add::run(ws, &sources, |n| {
@@ -108,11 +109,16 @@ fn add(ws: &std::path::Path, paths: &[String], llm: Option<(&str, usize)>) -> Re
         println!("  could not read {s}");
     }
     println!("ready for questions: {} pages ({} scanned) from {} files, {} facts, in {:.0}s", r.pages, r.scanned, r.files, r.facts, r.secs);
-    let Some((llm, slots)) = llm else { return Ok(()) };
-    match cli::add::enrich(ws, llm, slots, |n| {
-        let label = cli::add::STAGES.iter().find(|(s, _)| *s == n.stage).map_or("", |(_, l)| l);
-        println!("  {label:<30} {}", n.text);
-    }) {
+    let Some(cfg) = enrich_with else { return Ok(()) };
+    // The model server is started only now, so OCR above has the GPU to itself: in a stress run, OCR beside a
+    // loaded server managed about a third of its usual pages per minute.
+    let enriched = ensure_llm(cfg).and_then(|()| {
+        cli::add::enrich(ws, &cfg.llm_url, cfg.llm_slots, |n| {
+            let label = cli::add::STAGES.iter().find(|(s, _)| *s == n.stage).map_or("", |(_, l)| l);
+            println!("  {label:<30} {}", n.text);
+        })
+    });
+    match enriched {
         Ok(e) => println!("ledger and summary ready: {} narrative facts, {} in all, in {:.0}s", e.narrative, e.facts, e.secs),
         // The searchable half is done; a missing model server only costs the enrichment.
         Err(e) => println!("skipped narrative facts and summary: {e:#}"),
@@ -276,10 +282,7 @@ async fn main() -> Result<()> {
             println!("verified {} claims -> {}", claims.len(), out.display());
         }
         Cmd::Tui => tui(&cfg, false).await?,
-        Cmd::Add { paths } => {
-            ensure_llm(&cfg)?;
-            add(&cli::add::workspace_of(&cfg.index_dir), &paths, Some((&cfg.llm_url, cfg.llm_slots)))?
-        }
+        Cmd::Add { paths } => add(&cli::add::workspace_of(&cfg.index_dir), &paths, Some(&cfg))?,
         Cmd::Open { paths, name } => {
             if cli.workspace.is_none() {
                 let first = cli::add::expand(&paths[0]);
