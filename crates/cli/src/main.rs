@@ -260,6 +260,9 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&a)?);
             } else {
                 println!("{:?} in {} ms (deadline {} ms)", a.status, a.elapsed_ms, a.deadline_ms);
+                if a.claims.is_empty() && a.status != runtime::answer::Status::Error {
+                    println!("No supported answer found in the ledger or the pages read."); // as the TUI says
+                }
                 for c in &a.claims {
                     println!("- {} [{}] ({:?} {:.2})", c.text, c.page_ids.join(", "), c.verdict.unwrap(), c.score.unwrap_or(0.0));
                 }

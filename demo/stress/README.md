@@ -65,7 +65,7 @@ segments: right numbers, no conclusion stated).
 | report-ipcc | 81 (7) | 21 s | 396 s | 156 | 6/6 | 4/4 | |
 | 10k-amd | 121 (0) | 10 s | 486 s | 667 | 6/6 | 6/7 | quick ratio: no answer |
 | scan-rbi-1958 | 298 (298) | 64 min OCR | 224 s* | 519 | 1/6 | 4/5 | wrong country's figure, verified (below) |
-| long | 600 (0) | 18 s | 56 min | 1,801 | 3/6 | 3/5 | pages 450 and 598 not reached (below) |
+| long | 600 (0) | 17 s | 55 min | 1,757 | 3/6 | 3/5 | re-run 2026-12-20 on its own; pages 450 and 598 not reached (below) |
 | edge-rotated | 2 (1) | 4 s | 10 s | 0 | – | 2/2 | was 0/2 before the citation fix |
 | edge-encrypted, edge-corrupt | 0 | – | – | – | – | – | stop with "could not read any PDF: …" |
 | edge-blank, non-pdf | 1, 1 | 3 s | 9 s | 0 | – | – | 6 non-PDF files ignored; their content unanswerable |
@@ -93,11 +93,17 @@ Open (each needs a design change and a re-run of the evaluation, not a one-line 
 
 - **Hybrid search can bury a unique exact match.** In the 600-page document BM25 ranks the needle page first for
   both missed questions (p450, p598), but the hybrid ranking, dense weighted 3:1 over BM25 (tuned on 10-Ks,
-  `crates/engine/src/engine.rs`), drops it out of the top 10: 600 near-identical pages give dense search nothing to
-  go on. The model then says it has no such fact, and the uncited claim is dropped, so the answer is empty. Keeping
-  BM25's top hit in the reading list would recover these; it needs a FinanceBench re-run.
-- **"Not found" reaches the user as an empty answer.** All 4 empty answers were the model saying the facts do not
-  contain the answer, with no citation; uncited claims are dropped by design, so the user sees nothing at all.
+  `crates/engine/src/engine.rs`), leaves it out of the top 20: 600 near-identical pages give dense search nothing
+  to go on. The model then says it has no such fact, and the uncited claim is dropped, so the answer has no claims.
+  Keeping BM25's top hit in the reading list would recover these; it needs a FinanceBench re-run.
+- **The ledger held both missed answers, and the question never reached them.** Both facts were extracted ("Contract
+  VX-2291 with Meridian Freight was terminated for repeated late deliveries", p450; the Osaka hub's staff, p598),
+  but the ledger lookup (`FactsIndex::search`, `crates/engine/src/facts.rs`) returns nothing unless the question
+  names a known entity, a company in FinanceBench. Outside filings the entity is the document's file name, which no
+  one types, so for most documents questions skip the ledger and rely on page search alone.
+- All 4 answers without claims were the model saying the facts do not contain the answer, with no citation, which
+  is dropped by design. The TUI and the web page then say "No supported answer found"; plain `veritas ask` printed
+  only the status line (fixed on this branch).
 
 - **Figures and charts are not read.** A chart on a page with a caption is never looked at (the page has a text
   layer); on an image-only page Docling OCR keeps the title and drops the labels and values. Asked about them, the

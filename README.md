@@ -291,7 +291,9 @@ Every answer, citation and timing of the published runs is kept in `data/eval/` 
   their documents get no summary; questions still reach them through search.
 - **Search can bury an exact match.** Hybrid search weights dense 3:1 over BM25 (tuned on 10-Ks). In a 600-page
   document of near-identical pages, BM25 ranked the answer page first for two questions and the fused ranking left
-  it out of the pages read, so the app answered "No supported answer found".
+  it out of the pages read, so the app answered "No supported answer found". The ledger held both answers, but
+  its lookup only runs when the question names a known entity (a company, in FinanceBench); outside filings that is
+  the document's file name, so most questions there rely on page search alone.
 - **The table pass was built on financial statements**; other layouts get fewer table rows and rely on the
   narrative pass and page search.
 - **A new set takes time before its first question**: about 13 minutes per 1,000 digital pages for embedding on
