@@ -97,7 +97,8 @@ fn verifier(cfg: &Config) -> Option<Arc<Verifier>> {
     }
 }
 
-fn add(ws: &std::path::Path, paths: &[String], llm: Option<(&str, usize)>) -> Result<()> {
+/// Adds `paths` to the workspace, then, given a config, enriches it (narrative facts and the summary).
+fn add(ws: &std::path::Path, paths: &[String], enrich_with: Option<&Config>) -> Result<()> {
     let sources: Vec<PathBuf> = paths.iter().map(|p| cli::add::expand(p)).collect();
     println!("workspace {}", ws.display());
     let r = cli::add::run(ws, &sources, |n| {
@@ -108,11 +109,16 @@ fn add(ws: &std::path::Path, paths: &[String], llm: Option<(&str, usize)>) -> Re
         println!("  could not read {s}");
     }
     println!("ready for questions: {} pages ({} scanned) from {} files, {} facts, in {:.0}s", r.pages, r.scanned, r.files, r.facts, r.secs);
-    let Some((llm, slots)) = llm else { return Ok(()) };
-    match cli::add::enrich(ws, llm, slots, |n| {
-        let label = cli::add::STAGES.iter().find(|(s, _)| *s == n.stage).map_or("", |(_, l)| l);
-        println!("  {label:<30} {}", n.text);
-    }) {
+    let Some(cfg) = enrich_with else { return Ok(()) };
+    // The model server is started only now, so OCR above has the GPU to itself: in a stress run, OCR beside a
+    // loaded server managed about a third of its usual pages per minute.
+    let enriched = ensure_llm(cfg).and_then(|()| {
+        cli::add::enrich(ws, &cfg.llm_url, cfg.llm_slots, |n| {
+            let label = cli::add::STAGES.iter().find(|(s, _)| *s == n.stage).map_or("", |(_, l)| l);
+            println!("  {label:<30} {}", n.text);
+        })
+    });
+    match enriched {
         Ok(e) => println!("ledger and summary ready: {} narrative facts, {} in all, in {:.0}s", e.narrative, e.facts, e.secs),
         // The searchable half is done; a missing model server only costs the enrichment.
         Err(e) => println!("skipped narrative facts and summary: {e:#}"),
@@ -139,6 +145,36 @@ fn llm_healthy(url: &str) -> bool {
         && s.read(&mut head).is_ok_and(|n| String::from_utf8_lossy(&head[..n]).contains(" 200"))
 }
 
+/// On Windows a new process inherits every inheritable handle of its parent, not only the stdio it is given. When
+/// a script runs veritas with its output piped (demo/check.py, demo/eval.py), this process's stdout and stderr are
+/// such handles, so a model server started here held the script's pipe open for as long as it ran: veritas exited,
+/// but the script never saw its output end and waited forever. Children are unaffected by clearing the flag: Rust
+/// hands each one inheritable copies of exactly the handles it is given.
+#[cfg(windows)]
+fn keep_stdio_from_children() {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 0x1;
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE are -10, -11, -12 as DWORD.
+    for which in [-10i32, -11, -12] {
+        // SAFETY: GetStdHandle has no preconditions; SetHandleInformation is only given a handle it returned, and a
+        // null or INVALID_HANDLE_VALUE (-1, no such stream) is skipped. A failure leaves the flag as it was.
+        unsafe {
+            let h = GetStdHandle(which as u32);
+            if !h.is_null() && h as isize != -1 {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn keep_stdio_from_children() {} // Unix: Rust opens every descriptor close-on-exec and gives the child only 0-2
+
 /// Starts llama-server when nothing answers at `llm_url` and `veritas.toml` says where it and the model are.
 fn ensure_llm(cfg: &Config) -> Result<()> {
     if llm_healthy(&cfg.llm_url) {
@@ -150,11 +186,13 @@ fn ensure_llm(cfg: &Config) -> Result<()> {
     };
     let port = cfg.llm_url.rsplit(':').next().unwrap_or("8080").trim_end_matches('/');
     let log = std::fs::File::create("data/llama.log")?;
+    keep_stdio_from_children();
     // Default llama_args give 16k context split over the slots: 8k each at 2 slots fits the largest prompts (~4.7k);
     // 32k left a 6 GB card no room for the verifier, which then ran on the CPU and pushed answers to the deadline.
     std::process::Command::new(bin)
         .args(["-m", &model.display().to_string(), "-np", &cfg.llm_slots.to_string(), "--port", port])
         .args(&cfg.llama_args)
+        .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
         .spawn()
@@ -222,6 +260,9 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&a)?);
             } else {
                 println!("{:?} in {} ms (deadline {} ms)", a.status, a.elapsed_ms, a.deadline_ms);
+                if a.claims.is_empty() && a.status != runtime::answer::Status::Error {
+                    println!("No supported answer found in the ledger or the pages read."); // as the TUI says
+                }
                 for c in &a.claims {
                     println!("- {} [{}] ({:?} {:.2})", c.text, c.page_ids.join(", "), c.verdict.unwrap(), c.score.unwrap_or(0.0));
                 }
@@ -244,10 +285,7 @@ async fn main() -> Result<()> {
             println!("verified {} claims -> {}", claims.len(), out.display());
         }
         Cmd::Tui => tui(&cfg, false).await?,
-        Cmd::Add { paths } => {
-            ensure_llm(&cfg)?;
-            add(&cli::add::workspace_of(&cfg.index_dir), &paths, Some((&cfg.llm_url, cfg.llm_slots)))?
-        }
+        Cmd::Add { paths } => add(&cli::add::workspace_of(&cfg.index_dir), &paths, Some(&cfg))?,
         Cmd::Open { paths, name } => {
             if cli.workspace.is_none() {
                 let first = cli::add::expand(&paths[0]);

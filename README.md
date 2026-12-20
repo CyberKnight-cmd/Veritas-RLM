@@ -17,11 +17,13 @@
 > rows it names, re-reads the best pages under fixed `doc:page` handles, writes atomic claims whose arithmetic is
 > computed by the program rather than the model, and has every claim checked against its cited pages by an
 > independent verifier, all under a hard deadline. On **FinanceBench** (150 questions over 84 SEC filings,
-> 12,013 pages), with the same 4B model on the same laptop, Veritas answers **65 / 150** against **48 / 150**
-> for a standard RAG pipeline, and **28 / 50** against **12 / 50** on questions that need statement figures
-> and arithmetic. It reaches the page holding the answer for **113** questions against 71. It also answers
-> 11 / 14 hand-checked questions on an unseen 1,816-page set, a third of it 1950s photocopies, and 8 / 10 on PDFs
-> taken from the internet with nothing tuned.
+> 12,013 pages), with the same 4B model on the same laptop, Veritas answers **63 / 150** against **48 / 150**
+> for a standard RAG pipeline (65 / 150 in an earlier run on a 6 GB GPU), and **27 / 50** against **12 / 50** on
+> questions that need statement figures and arithmetic. It reaches the page holding the answer for **113**
+> questions against 69. It also answers 11 / 14 hand-checked questions on an unseen 1,816-page set, a third of
+> it 1950s photocopies, 8 / 10 on PDFs taken from the internet with nothing tuned, and 60 / 73 on a stress suite
+> of scans, slides, charts, contracts, French text, folders of short documents, broken files and a 600-page
+> document.
 
 ---
 
@@ -91,20 +93,23 @@ target/release/veritas open ~/Downloads/report.pdf  # any PDF or folder, digital
 
 ### FinanceBench (150 questions, 84 filings, 12,013 pages)
 
-Every system uses the same model (Qwen3.5-4B, 4-bit) on the same laptop (RTX 4050, 6 GB). Answers are graded
-against FinanceBench's gold answers: a numeric shortcut that accepts only when the answer's figures and the
-gold's are the same set, otherwise an LLM judge with a strict rubric.
+Every system uses the same model (Qwen3.5-4B, 4-bit) on the same laptop. The latest run is on an RTX 4060 Laptop
+(8 GB, 2026-12-20); the last column is the earlier published run on an RTX 4050 (6 GB). The two agree within the
+±2 run-to-run noise. The 4060 writes faster (about 70 tokens/s against 49), so no answer reached the 20 s deadline
+and more claims were verified in time (226 / 401 against 153 / 389). Answers are graded against FinanceBench's
+gold answers: a numeric shortcut that accepts only when the answer's figures and the gold's are the same set,
+otherwise an LLM judge with a strict rubric.
 
-| | **Veritas** | RAG baseline |
-|---|---:|---:|
-| **Correct, all 150** | **65 (43%)** | 48 (32%) |
-| Statement figures and arithmetic (50) | **28** | 12 |
-| Open-ended (50) | **20** | 16 |
-| Analyst judgement (50) | 17 | 20 |
-| Read the page holding the answer | **113** | 71 |
-| Cited the page holding the answer | **69** | 62 |
-| Median / 95th-percentile answer time | 8.9 s / 20.0 s | 3.8 s / 7.8 s |
-| Slowest answer (20 s deadline) | **20.03 s** (deadline + HTTP) | 11.9 s, no deadline |
+| | **Veritas** | RAG baseline | Earlier run, RTX 4050: Veritas / RAG |
+|---|---:|---:|---:|
+| **Correct, all 150** | **63 (42%)** | 48 (32%) | 65 / 48 |
+| Statement figures and arithmetic (50) | **27** | 12 | 28 / 12 |
+| Open-ended (50) | **20** | 15 | 20 / 16 |
+| Analyst judgement (50) | 16 | 21 | 17 / 20 |
+| Read the page holding the answer | **113** | 69 | 113 / 71 |
+| Cited the page holding the answer | **67** | 60 | 69 / 62 |
+| Median / 95th-percentile answer time | 5.1 s / 8.3 s | 2.7 s / 5.2 s | 8.9 s / 20.0 s, 3.8 s / 7.8 s |
+| Slowest answer (20 s deadline) | **8.7 s** | 8.7 s, no deadline | 20.03 s (deadline + HTTP), 11.9 s |
 
 The baseline is the usual "chat with your documents" design on the same model and embeddings: dense top-5 pages
 (BGE-M3), one call that answers from them with citations. Reference points from the FinanceBench paper,
@@ -117,6 +122,29 @@ GPT-4-Turbo: shared vector store 19 %, whole filing in context 79 % (a far large
 | Indian Union Budget 2026-27, Economic Survey 2025-26, RBI and parliamentary reports 1958-1987 | 1,816 (336 scanned) | **11 / 14** hand-checked questions, 4 / 5 on 1958 photocopies; median 7.4 s; summary of 10 documents, 61 / 68 points verified |
 | IPCC AR6 Synthesis Report (from ipcc.ch) | 81 (7 OCR'd) | **4 / 6**, plus a correct refusal for an off-topic question; 2-8 s each |
 | "Attention Is All You Need" (from arXiv) | 15 | **4 / 4**; 3-11 s each |
+
+### Stress suite: every kind of PDF, broken files and load
+
+27 PDFs in 21 cases (1,163 pages, 318 of them OCR'd), each question with a known answer: generated documents
+that isolate one difficulty, plus real ones (the BERT paper, Form W-9, the IPCC report, two FinanceBench filings,
+the 1958 RBI scan). Same 4B model, RTX 4060 8 GB, 20 s deadline. **60 / 73 correct, no answer over the deadline**
+(median 1.2 s, 95th percentile 7.7 s, slowest 8.2 s); 93 / 108 claims verified.
+
+| Kind of document | Correct |
+|---|---:|
+| Plain text: memo, contract (conditions and exceptions), French, a folder of 5 one-page letters | **20 / 20** |
+| Tables, with changes and margins computed by the program | **4 / 4** |
+| Scans: noisy and skewed pages, rotated and upside-down pages, a 298-page 1958 photocopy | **10 / 11** |
+| Real documents: BERT 5 / 5, IPCC 4 / 4, AMD 10-K 6 / 7, Ulta earnings 2 / 4, Form W-9 0 / 2 | **17 / 22** |
+| Visual: slides 3 / 4, a report mixing text, a table and a chart 3 / 4, values only inside charts 0 / 2 | 6 / 10 |
+| 600 pages of near-identical minutes, five facts hidden at pages 7 to 598 | 3 / 5 |
+| A fact that exists only in a non-PDF file in the folder (not supported, by design) | 0 / 1 |
+| Encrypted and corrupt files; a blank page; non-PDF files | `add` stops naming the unreadable files; the blank page and the non-PDF files are added without error |
+| 1 / 2 / 4 / 8 questions at once through `veritas serve` (2 model slots) | slowest 2.0 / 8.2 / 17.8 / 18.6 s, none over the deadline |
+
+The data is in [`demo/stress/results/`](demo/stress/results/): every question with its answer, citations,
+verdicts and timing (`results.jsonl`), and the per-case table with every miss (`analysis.txt`). The cases, how to
+re-run them, and what the misses taught are in [demo/stress/README.md](demo/stress/README.md).
 
 ### Ablations: what each design choice bought
 
@@ -263,9 +291,13 @@ uv run python -m demo.chart data/eval/mine.jsonl             # the chart above
 
 scripts/get-sample.sh && target/release/veritas add data/testset/india-finance --workspace data/workspaces/india-finance
 uv run python -m demo.check demo/india-finance.tsv --workspace data/workspaces/india-finance
+
+uv run python -m demo.stress.build && uv run python -u -m demo.stress.run   # stress suite, ~2-3 h
+uv run python -m demo.stress.analyze                                        # per-case table and misses
 ```
 
-Every answer, citation and timing of the published runs is kept in `data/eval/` by these scripts.
+Every answer, citation and timing of the published runs is kept in `data/eval/` by these scripts; the stress
+suite's run is committed in `demo/stress/results/`.
 
 ## Limitations and threats to validity
 
@@ -275,14 +307,24 @@ Every answer, citation and timing of the published runs is kept in `data/eval/` 
   systems; every number here is re-graded), but the judge occasionally rejects a correct answer or accepts a
   near miss: a few questions either way.
 - **Design choices were made on FinanceBench.** The unseen sets guard against overfitting, but they are small
-  (14 + 10 questions, graded by hand).
+  (14 + 10 questions graded by hand, 73 in the stress suite graded by expected figures).
 - **One run per configuration** on one laptop; timings vary with what else holds the GPU.
 - **`✓` is evidence, not proof.** The verifier is strict, so some correct claims stay `?`, and it has passed wrong
-  ones (one of the IPCC misses was marked ✓).
+  ones (one of the IPCC misses was marked ✓; on the 1958 scan, India's 1.5 % industrial growth given as the US
+  figure was marked ✓ because the cited page does say "industrial production ... 1.5 per cent").
+- **Figures are not read.** A chart's values on a page that also has text are never seen, and OCR of an image-only
+  chart keeps little more than its title. Pages under 200 characters (slides, short scans) get no ledger facts, so
+  their documents get no summary; questions still reach them through search.
+- **Search can bury an exact match.** Hybrid search weights dense 3:1 over BM25 (tuned on 10-Ks). In a 600-page
+  document of near-identical pages, BM25 ranked the answer page first for two questions and the fused ranking left
+  it out of the pages read, so the app answered "No supported answer found". The ledger held both answers, but
+  its lookup only runs when the question names a known entity (a company, in FinanceBench); outside filings that is
+  the document's file name, so most questions there rely on page search alone.
 - **The table pass was built on financial statements**; other layouts get fewer table rows and rely on the
   narrative pass and page search.
 - **A new set takes time before its first question**: about 13 minutes per 1,000 digital pages for embedding on
-  the CPU, plus about 14 scanned pages a minute for OCR.
+  the CPU, plus about 14 scanned pages a minute for OCR (about 5 a minute while the model server holds the GPU,
+  as it does during `veritas add`).
 
 ## Documentation
 
