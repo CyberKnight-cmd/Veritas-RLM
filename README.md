@@ -17,12 +17,13 @@
 > rows it names, re-reads the best pages under fixed `doc:page` handles, writes atomic claims whose arithmetic is
 > computed by the program rather than the model, and has every claim checked against its cited pages by an
 > independent verifier, all under a hard deadline. On **FinanceBench** (150 questions over 84 SEC filings,
-> 12,013 pages), with the same 4B model on the same laptop, Veritas answers **65 / 150** against **48 / 150**
-> for a standard RAG pipeline, and **28 / 50** against **12 / 50** on questions that need statement figures
-> and arithmetic. It reaches the page holding the answer for **113** questions against 71. It also answers
-> 11 / 14 hand-checked questions on an unseen 1,816-page set, a third of it 1950s photocopies, 8 / 10 on PDFs
-> taken from the internet with nothing tuned, and 60 / 73 on a stress suite of scans, slides, charts, contracts,
-> French text, folders of short documents, broken files and a 600-page document.
+> 12,013 pages), with the same 4B model on the same laptop, Veritas answers **63 / 150** against **48 / 150**
+> for a standard RAG pipeline (65 / 150 in an earlier run on a 6 GB GPU), and **27 / 50** against **12 / 50** on
+> questions that need statement figures and arithmetic. It reaches the page holding the answer for **113**
+> questions against 69. It also answers 11 / 14 hand-checked questions on an unseen 1,816-page set, a third of
+> it 1950s photocopies, 8 / 10 on PDFs taken from the internet with nothing tuned, and 60 / 73 on a stress suite
+> of scans, slides, charts, contracts, French text, folders of short documents, broken files and a 600-page
+> document.
 
 ---
 
@@ -92,20 +93,23 @@ target/release/veritas open ~/Downloads/report.pdf  # any PDF or folder, digital
 
 ### FinanceBench (150 questions, 84 filings, 12,013 pages)
 
-Every system uses the same model (Qwen3.5-4B, 4-bit) on the same laptop (RTX 4050, 6 GB). Answers are graded
-against FinanceBench's gold answers: a numeric shortcut that accepts only when the answer's figures and the
-gold's are the same set, otherwise an LLM judge with a strict rubric.
+Every system uses the same model (Qwen3.5-4B, 4-bit) on the same laptop. The latest run is on an RTX 4060 Laptop
+(8 GB, 2026-12-20); the last column is the earlier published run on an RTX 4050 (6 GB). The two agree within the
+±2 run-to-run noise. The 4060 writes faster (about 70 tokens/s against 49), so no answer reached the 20 s deadline
+and more claims were verified in time (226 / 401 against 153 / 389). Answers are graded against FinanceBench's
+gold answers: a numeric shortcut that accepts only when the answer's figures and the gold's are the same set,
+otherwise an LLM judge with a strict rubric.
 
-| | **Veritas** | RAG baseline |
-|---|---:|---:|
-| **Correct, all 150** | **65 (43%)** | 48 (32%) |
-| Statement figures and arithmetic (50) | **28** | 12 |
-| Open-ended (50) | **20** | 16 |
-| Analyst judgement (50) | 17 | 20 |
-| Read the page holding the answer | **113** | 71 |
-| Cited the page holding the answer | **69** | 62 |
-| Median / 95th-percentile answer time | 8.9 s / 20.0 s | 3.8 s / 7.8 s |
-| Slowest answer (20 s deadline) | **20.03 s** (deadline + HTTP) | 11.9 s, no deadline |
+| | **Veritas** | RAG baseline | Earlier run, RTX 4050: Veritas / RAG |
+|---|---:|---:|---:|
+| **Correct, all 150** | **63 (42%)** | 48 (32%) | 65 / 48 |
+| Statement figures and arithmetic (50) | **27** | 12 | 28 / 12 |
+| Open-ended (50) | **20** | 15 | 20 / 16 |
+| Analyst judgement (50) | 16 | 21 | 17 / 20 |
+| Read the page holding the answer | **113** | 69 | 113 / 71 |
+| Cited the page holding the answer | **67** | 60 | 69 / 62 |
+| Median / 95th-percentile answer time | 5.1 s / 8.3 s | 2.7 s / 5.2 s | 8.9 s / 20.0 s, 3.8 s / 7.8 s |
+| Slowest answer (20 s deadline) | **8.7 s** | 8.7 s, no deadline | 20.03 s (deadline + HTTP), 11.9 s |
 
 The baseline is the usual "chat with your documents" design on the same model and embeddings: dense top-5 pages
 (BGE-M3), one call that answers from them with citations. Reference points from the FinanceBench paper,
@@ -287,8 +291,7 @@ Every answer, citation and timing of the published runs is kept in `data/eval/` 
   their documents get no summary; questions still reach them through search.
 - **Search can bury an exact match.** Hybrid search weights dense 3:1 over BM25 (tuned on 10-Ks). In a 600-page
   document of near-identical pages, BM25 ranked the answer page first for two questions and the fused ranking left
-  it out of the pages read. When the model finds nothing it cites nothing, and uncited claims are dropped, so the
-  answer comes back empty rather than saying "not found".
+  it out of the pages read, so the app answered "No supported answer found".
 - **The table pass was built on financial statements**; other layouts get fewer table rows and rely on the
   narrative pass and page search.
 - **A new set takes time before its first question**: about 13 minutes per 1,000 digital pages for embedding on
