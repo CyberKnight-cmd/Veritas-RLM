@@ -308,10 +308,11 @@ fn swap_in(index: &Path, fresh: &Path, _old: &Path) -> Result<()> {
         }
         Err(_) => {}
     }
-    let target = std::path::absolute(&new)?;
-    let ok = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(index).arg(&target)
+    // Both made absolute, which on Windows also turns '/' into '\': cmd reads "data/workspaces/x" as switches.
+    let (link, target) = (std::path::absolute(index)?, std::path::absolute(&new)?);
+    let ok = std::process::Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(&link).arg(&target)
         .stdout(std::process::Stdio::null()).status()?.success();
-    anyhow::ensure!(ok, "could not link {} to {}", index.display(), target.display());
+    anyhow::ensure!(ok, "could not link {} to {}", link.display(), target.display());
     // Older builds: a folder that can be renamed is one nobody has open; delete those, keep the rest for next time.
     for e in std::fs::read_dir(ws)?.flatten() {
         let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
