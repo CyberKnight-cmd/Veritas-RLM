@@ -1,0 +1,56 @@
+case             pages  ocr srch s  enr s  facts    summ  correct  page ok  verif  med s
+short                1    0      3     22      4     1/2      4/4      4/4    4/5    1.0
+scanned              3    3      3      9      0     0/0      4/4      4/4    4/4    1.0
+tables               2    0      4     45     18     0/6      4/4      4/4    3/5    1.3
+mixed                4    1      4     31      7     1/3      3/4      3/4    3/3    1.0
+charts               3    1      4     10      0     0/0      0/2      2/2    0/2    1.2
+slides               5    5     17      9      0     0/0      3/4      4/4    3/4    1.0
+contract             2    0      4     23      4     0/1      6/6      6/6    7/7    1.1
+french               2    0      4     25      4     2/4      4/4      4/4    4/4    1.0
+letters              6    1      4     26      4     3/4      6/6      6/6    6/6    1.0
+form-w9              6    0      4     89     17     6/6      0/2      0/2    2/2    2.0
+paper-bert          16    0      5    124     26     6/6      5/5      2/5    5/6    2.2
+earnings-ulta        9    0      5     97    205     0/6      2/4      0/0    8/9    6.7
+edge-rotated         2    1      4     10      0     0/0      2/2      2/2    2/2    1.1
+edge-blank           1    1      3      9      0     0/0      0/0      0/0    0/0    0.0
+edge-encrypted       0    0      -      -      0       -      0/0      0/0    0/0    0.0  rc=1: Error: could not read any PDF: data\workspaces\s2-edge-encrypted\corpu
+edge-corrupt         0    0      -      -      0       -      0/0      0/0    0/0    0.0  rc=1: Error: could not read any PDF: data\workspaces\s2-edge-corrupt\corpus\
+non-pdf              1    0      4     10      0     0/0      0/1      0/0    0/1    0.9
+report-ipcc         81    7     21    396    156     6/6      4/4      3/4    7/7    2.9
+10k-amd            121    0     10    486    667     6/6      6/7      0/0  22/26    6.0
+scan-rbi-1958      298  298      6    224    519     1/6      4/5      0/0  10/12    2.8
+long               600    0     17   3269   1757     3/6      3/5      3/5    3/3    1.6
+
+TOTAL correct 60/73, empty answers 4, claims verified 93/108, answer time median 1.2s, p95 7.7s, max 8.2s, over 20s: 0
+concurrency {'concurrency': 1, 'max_wall_s': 1.97, 'median_wall_s': 1.97, 'over_deadline': 0, 'statuses': ['complete']}
+concurrency {'concurrency': 2, 'max_wall_s': 8.2, 'median_wall_s': 8.2, 'over_deadline': 0, 'statuses': ['complete', 'complete']}
+concurrency {'concurrency': 4, 'max_wall_s': 17.77, 'median_wall_s': 12.21, 'over_deadline': 0, 'statuses': ['complete', 'complete', 'complete', 'complete']}
+concurrency {'concurrency': 8, 'max_wall_s': 18.6, 'median_wall_s': 18.5, 'over_deadline': 0, 'statuses': ['deadline_cut', 'deadline_cut', 'complete', 'complete', 'complete', 'complete', 'deadline_cut', 'deadline_cut']}
+
+MISSES / EMPTY:
+- [mixed] What was the average number of beds occupied in July?
+    expect ['52'] | cited [] | 
+- [charts] How many units did the East region sell in Q1 2026?
+    expect ['5,120', '5120'] | cited ['sales-charts:p2'] | The East region sold 4200 units in Q1 2026.
+- [charts] How many units did the West region sell in Q2 2026?
+    expect ['2,210', '2210'] | cited ['sales-charts:p1', 'sales-charts:p2', 'sales-charts:p3'] | The provided facts do not contain information about unit sales for the West region in Q2 2026.
+- [slides] What was Aurora's ARR in Q3 2026?
+    expect ['37'] | cited ['aurora-investor-update:p1', 'aurora-investor-update:p4'] | Aurora's ARR in Q3 2026 was not explicitly stated in the provided facts.
+- [form-w9] What percentage of payments is withheld as backup withholding?
+    expect ['24%', '24 percent'] | cited ['fw9:p6'] | Under section 3406, payors must generally withhold a percentage of taxable interest, dividends, and certain other payments to a payee who does not give a TIN to the payor.
+- [form-w9] Which revision of Form W-9 is this?
+    expect ['March 2024'] | cited ['fw9:p2'] | Form W-9 (Rev. 3-2024)
+- [earnings-ulta] What percent of Ulta Beauty's total spend on stock repurchases for FY 2023 occurred in Q4 of FY2023?
+    expect ['36'] | cited ['ultabeauty-2023q4-earnings:p3'] | Ulta Beauty repurchased 900.0 million dollars of common stock during fiscal 2022, with 722,457 shares repurchased in the fourth quarter of fiscal 2022 at a cost of $328.1 million.
+- [earnings-ulta] Did Ulta Beauty's wages expense as a percent of net sales increase or decrease in FY2023?
+    expect ['increase'] | cited ['ultabeauty-2023q4-earnings:p2', 'ultabeauty-2023q4-earnings:p6'] | Ulta Beauty's SG&A expenses as a percentage of net sales decreased from 23.8% in the fourth quarter of fiscal 2021 to 23.6% in the fourth quarter of fiscal 2022. Ulta Beauty's SG&A expenses as a percentage of net sales decreased from 23.9% in the 52 weeks ended January 29, 2022 to 23.5% in the 52 we
+- [non-pdf] What is the vault code?
+    expect ['4471'] | cited ['cover:p1'] | The vault code is not mentioned in the provided facts.
+- [10k-amd] Does AMD have a reasonably healthy liquidity profile based on its quick ratio for FY22?
+    expect ['1.57'] | cited [] | 
+- [scan-rbi-1958] By how much did US industrial output fall in 1958 according to the RBI report?
+    expect ['6.6'] | cited ['scan-rbi-currency-and-finance-1958-59:p33'] | According to the RBI report, US industrial output fell by 1.5 per cent in 1958.
+- [long] Why was the Meridian Freight contract terminated?
+    expect ['late deliver'] | cited [] | 
+- [long] How many staff will the Osaka hub open with?
+    expect ['212'] | cited [] | 

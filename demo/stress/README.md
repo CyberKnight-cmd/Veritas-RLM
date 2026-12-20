@@ -10,6 +10,7 @@ charts, contracts, non-English text, folders of short documents and broken files
 | `run.py` | `veritas add` per case into `data/workspaces/stress-<case>`, every question through `veritas ask --json`, then 1/2/4/8 simultaneous questions against `veritas serve`. Resumable; progress in `data/stress/out/progress.log` |
 | `concurrency.py` | The simultaneous-questions test on its own, against any running `veritas serve` |
 | `analyze.py` | Per-case table and every miss with its answer |
+| `results/` | The published run: `results.jsonl` and its analysis (`analyze.py demo/stress/results/results.jsonl`) |
 
 ```bash
 uv run python -m demo.stress.build          # ~1 min; downloads ~6 MB
@@ -43,6 +44,11 @@ worded differently can count as a miss, and an answer that mentions the expected
 correct.
 
 ## Results (2026-12-19/20, Qwen3.5-4B Q4_K_M, RTX 4060 8 GB, Windows 11)
+
+The run's data is in [`results/`](results/): `results.jsonl` has one row per step (`add`, `summary`, `ask` with
+the answer, citations, verified count and timing, `concurrency`), and `analysis.txt` is `demo.stress.analyze` run on
+it. Workspaces there are named `s2-<case>` (the runner's earlier name); the `long` rows are from its re-run on
+2026-12-20.
 
 **60 of 73 graded questions correct; no answer over the 20 s deadline** (median 1.2 s, slowest 8.2 s). By hand,
 one more is right (W-9: "Rev. 3-2024"; the expected list now accepts it) and one counted correct is weak (AMD

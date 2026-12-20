@@ -122,7 +122,29 @@ GPT-4-Turbo: shared vector store 19 %, whole filing in context 79 % (a far large
 | Indian Union Budget 2026-27, Economic Survey 2025-26, RBI and parliamentary reports 1958-1987 | 1,816 (336 scanned) | **11 / 14** hand-checked questions, 4 / 5 on 1958 photocopies; median 7.4 s; summary of 10 documents, 61 / 68 points verified |
 | IPCC AR6 Synthesis Report (from ipcc.ch) | 81 (7 OCR'd) | **4 / 6**, plus a correct refusal for an off-topic question; 2-8 s each |
 | "Attention Is All You Need" (from arXiv) | 15 | **4 / 4**; 3-11 s each |
-| [Stress suite](demo/stress/README.md): 27 PDFs in 21 cases, generated (scans, charts, slides, a contract, French, short-document folders, broken files, 600 pages) and real (BERT, Form W-9, IPCC, two FinanceBench filings, the 1958 RBI scan) | 1,163 (318 OCR'd) | **60 / 73** questions with known answers; median 1.2 s, slowest 8.2 s; with 8 questions at once the slowest took 18.6 s, inside the 20 s deadline. Weakest on values inside charts (0 / 2). RTX 4060 8 GB |
+
+### Stress suite: every kind of PDF, broken files and load
+
+27 PDFs in 21 cases (1,163 pages, 318 of them OCR'd), each question with a known answer: generated documents
+that isolate one difficulty, plus real ones (the BERT paper, Form W-9, the IPCC report, two FinanceBench filings,
+the 1958 RBI scan). Same 4B model, RTX 4060 8 GB, 20 s deadline. **60 / 73 correct, no answer over the deadline**
+(median 1.2 s, 95th percentile 7.7 s, slowest 8.2 s); 93 / 108 claims verified.
+
+| Kind of document | Correct |
+|---|---:|
+| Plain text: memo, contract (conditions and exceptions), French, a folder of 5 one-page letters | **20 / 20** |
+| Tables, with changes and margins computed by the program | **4 / 4** |
+| Scans: noisy and skewed pages, rotated and upside-down pages, a 298-page 1958 photocopy | **10 / 11** |
+| Real documents: BERT 5 / 5, IPCC 4 / 4, AMD 10-K 6 / 7, Ulta earnings 2 / 4, Form W-9 0 / 2 | **17 / 22** |
+| Visual: slides 3 / 4, a report mixing text, a table and a chart 3 / 4, values only inside charts 0 / 2 | 6 / 10 |
+| 600 pages of near-identical minutes, five facts hidden at pages 7 to 598 | 3 / 5 |
+| A fact that exists only in a non-PDF file in the folder (not supported, by design) | 0 / 1 |
+| Encrypted and corrupt files; a blank page; non-PDF files | `add` stops naming the unreadable files; the blank page and the non-PDF files are added without error |
+| 1 / 2 / 4 / 8 questions at once through `veritas serve` (2 model slots) | slowest 2.0 / 8.2 / 17.8 / 18.6 s, none over the deadline |
+
+The data is in [`demo/stress/results/`](demo/stress/results/): every question with its answer, citations,
+verdicts and timing (`results.jsonl`), and the per-case table with every miss (`analysis.txt`). The cases, how to
+re-run them, and what the misses taught are in [demo/stress/README.md](demo/stress/README.md).
 
 ### Ablations: what each design choice bought
 
@@ -269,9 +291,13 @@ uv run python -m demo.chart data/eval/mine.jsonl             # the chart above
 
 scripts/get-sample.sh && target/release/veritas add data/testset/india-finance --workspace data/workspaces/india-finance
 uv run python -m demo.check demo/india-finance.tsv --workspace data/workspaces/india-finance
+
+uv run python -m demo.stress.build && uv run python -u -m demo.stress.run   # stress suite, ~2-3 h
+uv run python -m demo.stress.analyze                                        # per-case table and misses
 ```
 
-Every answer, citation and timing of the published runs is kept in `data/eval/` by these scripts.
+Every answer, citation and timing of the published runs is kept in `data/eval/` by these scripts; the stress
+suite's run is committed in `demo/stress/results/`.
 
 ## Limitations and threats to validity
 
